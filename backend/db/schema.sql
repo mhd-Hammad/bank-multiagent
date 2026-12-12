@@ -1,0 +1,96 @@
+-- our own bank tables for what fineract has no place for
+-- fineract keeps customers accounts balances and transactions
+-- here we keep the segment flags service requests cheque books statements and the audit log
+-- everything points at fineract by its numeric ids
+-- it is safe to run again because every statement checks first
+
+create table if not exists customer_profiles (
+    id                  bigint generated always as identity primary key,
+    cif                 text not null unique,
+    fineract_client_id  bigint not null unique,
+    segment             text not null check (segment in ('standard', 'premium', 'privileged')),
+    kyc_status          text not null default 'verified' check (kyc_status in ('pending', 'verified', 'expired')),
+    status              text not null default 'active' check (status in ('active', 'blocked', 'closed')),
+    -- when the customer last confirmed the address on file
+    address_verified_on date not null,
+    created_at          timestamptz not null default now()
+);
+
+create table if not exists service_requests (
+    id               bigint generated always as identity primary key,
+    customer_id      bigint not null references customer_profiles (id),
+    request_type     text not null check (request_type in ('statement', 'change_of_address', 'cheque_book', 'kyc_update')),
+    status           text not null default 'received' check (status in ('received', 'processing', 'completed', 'rejected')),
+    payload          jsonb not null default '{}'::jsonb,
+    -- the same key sent twice returns the first request and never makes a second
+    idempotency_key  text not null,
+    created_at       timestamptz not null default now(),
+    updated_at       timestamptz not null default now(),
+    unique (customer_id, idempotency_key)
+);
+create index if not exists service_requests_customer_idx on service_requests (customer_id, created_at desc);
+
+create table if not exists cheque_books (
+    id                   bigint generated always as identity primary key,
+    request_id           bigint not null unique references service_requests (id),
+    customer_id          bigint not null references customer_profiles (id),
+    fineract_account_id  bigint not null,
+    leaves               integer not null check (leaves in (10, 25, 50)),
+    -- a copy of the address used so later address changes do not rewrite history
+    delivery_address     text not null,
+    status               text not null default 'requested' check (status in ('requested', 'dispatched', 'delivered', 'cancelled')),
+    created_at           timestamptz not null default now()
+);
+
+create table if not exists statements (
+    id                   bigint generated always as identity primary key,
+    request_id           bigint not null unique references service_requests (id),
+    customer_id          bigint not null references customer_profiles (id),
+    fineract_account_id  bigint not null,
+    period_start         date not null,
+    period_end           date not null,
+    delivery_channel     text not null check (delivery_channel in ('email', 'download')),
+    status               text not null default 'pending' check (status in ('pending', 'ready', 'failed')),
+    created_at           timestamptz not null default now(),
+    check (period_end >= period_start)
+);
+
+create table if not exists transaction_flags (
+    id                       bigint generated always as identity primary key,
+    customer_id              bigint not null references customer_profiles (id),
+    fineract_account_id      bigint not null,
+    fineract_transaction_id  bigint not null,
+    reason                   text not null,
+    flagged_by               text not null check (flagged_by in ('customer', 'system')),
+    status                   text not null default 'open' check (status in ('open', 'under_review', 'resolved')),
+    flagged_at               timestamptz not null default now(),
+    unique (fineract_account_id, fineract_transaction_id)
+);
+
+create table if not exists audit_log (
+    id           bigint generated always as identity primary key,
+    occurred_at  timestamptz not null default now(),
+    actor        text not null,
+    customer_id  bigint references customer_profiles (id),
+    action       text not null,
+    target       text,
+    details      jsonb not null default '{}'::jsonb,
+    session_id   text
+);
+
+-- the audit log can only grow so nobody can change or remove history
+create or replace function audit_log_block_changes() returns trigger as $$
+begin
+    raise exception 'audit_log is append only';
+end;
+$$ language plpgsql;
+
+drop trigger if exists audit_log_no_update on audit_log;
+create trigger audit_log_no_update
+    before update or delete on audit_log
+    for each row execute function audit_log_block_changes();
+
+drop trigger if exists audit_log_no_truncate on audit_log;
+create trigger audit_log_no_truncate
+    before truncate on audit_log
+    for each statement execute function audit_log_block_changes();
