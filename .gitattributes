@@ -1,0 +1,2 @@
+# shell scripts must keep unix line endings or they break inside containers
+*.sh text eol=lf
