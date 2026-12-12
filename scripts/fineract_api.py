@@ -25,12 +25,20 @@ def read_env() -> dict[str, str]:
     return values
 
 
-# adds a key to the env file without printing it
-def append_env(key: str, value: str) -> None:
-    text = ENV_FILE.read_text() if ENV_FILE.exists() else ""
-    if text and not text.endswith("\n"):
-        text += "\n"
-    ENV_FILE.write_text(text + f"{key}={value}\n")
+# sets a key in the env file and replaces the old line if there is one
+# it never prints the value
+def set_env(key: str, value: str) -> None:
+    lines = ENV_FILE.read_text().splitlines() if ENV_FILE.exists() else []
+    result, found = [], False
+    for line in lines:
+        if "=" in line and not line.lstrip().startswith("#") and line.split("=", 1)[0].strip() == key:
+            result.append(f"{key}={value}")
+            found = True
+        else:
+            result.append(line)
+    if not found:
+        result.append(f"{key}={value}")
+    ENV_FILE.write_text("\n".join(result) + "\n")
 
 
 # makes a random password with upper lower digits and a symbol so it passes the policy
@@ -91,7 +99,7 @@ def connect() -> Fineract:
     user_id = next(u["id"] for u in users if u["username"] == DEFAULT_USER)
     password = new_password()
     default.put(f"/users/{user_id}", {"password": password, "repeatPassword": password})
-    append_env("FINERACT_API_USER", DEFAULT_USER)
-    append_env("FINERACT_API_PASSWORD", password)
+    set_env("FINERACT_API_USER", DEFAULT_USER)
+    set_env("FINERACT_API_PASSWORD", password)
     print("default password replaced and the new one saved in infra/.env")
     return Fineract(DEFAULT_USER, password)

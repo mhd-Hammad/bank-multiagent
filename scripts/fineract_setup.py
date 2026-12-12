@@ -7,6 +7,8 @@ from fineract_api import connect
 ADDRESS_TYPES = ["Home", "Office"]
 IDENTIFIER_TYPES = ["PAN", "Aadhaar"]
 PRODUCT_SHORT_NAME = "SAV"
+# channels a transaction can come through
+PAYMENT_TYPES = ["UPI", "Card", "ATM", "NEFT", "IMPS", "Cheque", "Cash", "Salary"]
 
 
 # makes inr the only currency so balances show in rupees
@@ -42,6 +44,17 @@ def ensure_code_values(fin, code_name: str, wanted: list[str]) -> None:
         print(f"{code_name} already has {', '.join(wanted)}")
 
 
+# adds the transaction channels like upi and card
+def ensure_payment_types(fin) -> None:
+    have = {p["name"] for p in fin.get("/paymenttypes")}
+    for position, name in enumerate(PAYMENT_TYPES, start=10):
+        if name not in have:
+            fin.post("/paymenttypes", {"name": name, "description": name, "isCashPayment": name == "Cash", "position": position})
+            print(f"added payment type {name}")
+    if set(PAYMENT_TYPES) <= have:
+        print("payment types already added")
+
+
 # creates the one savings product every account uses
 def ensure_savings_product(fin) -> None:
     for p in fin.get("/savingsproducts"):
@@ -56,7 +69,8 @@ def ensure_savings_product(fin) -> None:
             "currencyCode": "INR",
             "digitsAfterDecimal": 2,
             "inMultiplesOf": 0,
-            "nominalAnnualInterestRate": 3,
+            # zero so no interest is ever posted and balances stay equal to the generated data
+            "nominalAnnualInterestRate": 0,
             "interestCompoundingPeriodType": 4,
             "interestPostingPeriodType": 4,
             "interestCalculationType": 1,
@@ -75,6 +89,7 @@ def main() -> None:
     enable_addresses(fin)
     ensure_code_values(fin, "ADDRESS_TYPE", ADDRESS_TYPES)
     ensure_code_values(fin, "Customer Identifier", IDENTIFIER_TYPES)
+    ensure_payment_types(fin)
     ensure_savings_product(fin)
 
 
