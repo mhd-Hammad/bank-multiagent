@@ -12,7 +12,7 @@ from typing import Literal
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from pydantic import BaseModel, field_validator
 
 from .agent import graph
@@ -102,11 +102,24 @@ def chat(req: ChatRequest) -> StreamingResponse:
     # yields the reply piece by piece as the model writes it
     def events() -> Iterator[str]:
         try:
-            # stream tokens as the model writes them
-            for chunk, _meta in graph.stream({"messages": history}, stream_mode="messages"):
+            last_step = None
+            wrote = False
+            # a step limit stops a tool loop that never ends
+            config = {"recursion_limit": settings.max_agent_steps * 2 + 1}
+            for chunk, meta in graph.stream({"messages": history}, config=config, stream_mode="messages"):
+                # only the words the model writes go to the customer and never the tool results
+                if not isinstance(chunk, AIMessageChunk) or meta.get("langgraph_node") != "model":
+                    continue
                 text = chunk_text(chunk.content)
-                if text:
-                    yield sse("delta", {"text": text})
+                if not text:
+                    continue
+                # a blank line between the text before a tool call and the text after it
+                step = meta.get("langgraph_step")
+                if wrote and last_step is not None and step != last_step:
+                    yield sse("delta", {"text": "\n\n"})
+                last_step = step
+                wrote = True
+                yield sse("delta", {"text": text})
             yield sse("done", {})
         except Exception:
             # details stay in the server log
