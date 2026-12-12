@@ -1,0 +1,121 @@
+# our own tables
+# they hold what fineract has no place for like the customer segment flags and service requests
+# every function opens a short connection and uses plain parameterised sql so values are never glued into queries
+
+import json
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date
+
+import psycopg
+from psycopg.rows import dict_row
+
+from ..config import settings
+
+
+# the row from customer_profiles
+@dataclass
+class Profile:
+    id: int
+    cif: str
+    fineract_client_id: int
+    segment: str
+    status: str
+    address_verified_on: date
+
+
+# a short lived connection with dict rows
+@contextmanager
+def connection():
+    conn = psycopg.connect(
+        host=settings.bankapp_db_host,
+        port=settings.bankapp_db_port,
+        dbname=settings.bankapp_db_name,
+        user=settings.bankapp_db_user,
+        password=settings.bankapp_db_password.get_secret_value(),
+        row_factory=dict_row,
+        connect_timeout=5,
+    )
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+class AppStore:
+    def get_profile(self, cif: str) -> Profile | None:
+        with connection() as conn:
+            row = conn.execute(
+                "select id, cif, fineract_client_id, segment, status, address_verified_on from customer_profiles where cif = %s",
+                (cif,),
+            ).fetchone()
+        return Profile(**row) if row else None
+
+    # open flags for a customer keyed by account and transaction id
+    def flags(self, profile_id: int) -> dict[tuple[int, int], str]:
+        with connection() as conn:
+            rows = conn.execute(
+                "select fineract_account_id, fineract_transaction_id, status from transaction_flags where customer_id = %s",
+                (profile_id,),
+            ).fetchall()
+        return {(r["fineract_account_id"], r["fineract_transaction_id"]): r["status"] for r in rows}
+
+    # makes a request and its detail row in one transaction
+    # the same idempotency key returns the first request and makes no second one
+    def create_request(
+        self,
+        profile_id: int,
+        request_type: str,
+        payload: dict,
+        idempotency_key: str,
+        child_sql: str | None = None,
+        child_params: tuple = (),
+        audit_action: str | None = None,
+    ) -> tuple[int, str, bool]:
+        with connection() as conn, conn.transaction():
+            row = conn.execute(
+                """insert into service_requests (customer_id, request_type, payload, idempotency_key)
+                   values (%s, %s, %s::jsonb, %s)
+                   on conflict (customer_id, idempotency_key) do nothing
+                   returning id, status""",
+                (profile_id, request_type, json.dumps(payload), idempotency_key),
+            ).fetchone()
+            if row is None:
+                existing = conn.execute(
+                    "select id, status from service_requests where customer_id = %s and idempotency_key = %s",
+                    (profile_id, idempotency_key),
+                ).fetchone()
+                # a rejected request may be tried again so a short outage never locks the customer out
+                # only for requests without a detail row because those cannot be made twice
+                if existing["status"] == "rejected" and child_sql is None:
+                    conn.execute("update service_requests set status = 'received', updated_at = now() where id = %s", (existing["id"],))
+                    return existing["id"], "received", False
+                return existing["id"], existing["status"], True
+            if child_sql:
+                conn.execute(child_sql, (row["id"], profile_id, *child_params))
+            conn.execute(
+                "insert into audit_log (actor, customer_id, action, target, details) values (%s, %s, %s, %s, %s::jsonb)",
+                ("agent", profile_id, audit_action or request_type, f"service_request:{row['id']}", json.dumps(payload)),
+            )
+            return row["id"], row["status"], False
+
+    # moves a request to its next state
+    def set_request_status(self, request_id: int, status: str) -> None:
+        with connection() as conn:
+            conn.execute("update service_requests set status = %s, updated_at = now() where id = %s", (status, request_id))
+            conn.commit()
+
+    # true when a cheque book for this account is still on its way
+    def has_open_cheque_book(self, profile_id: int, fineract_account_id: int) -> bool:
+        with connection() as conn:
+            row = conn.execute(
+                "select 1 from cheque_books where customer_id = %s and fineract_account_id = %s and status in ('requested', 'dispatched')",
+                (profile_id, fineract_account_id),
+            ).fetchone()
+        return row is not None
+
+    # records that the customer confirmed the address today
+    def mark_address_verified(self, profile_id: int) -> None:
+        with connection() as conn:
+            conn.execute("update customer_profiles set address_verified_on = current_date where id = %s", (profile_id,))
+            conn.commit()
