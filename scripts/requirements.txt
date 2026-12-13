@@ -2,3 +2,5 @@ httpx==0.29.0
 psycopg[binary]==3.3.10
 Faker==40.69.0
 mcp==2.3.0
+cryptography==51.0.1
+argon2-cffi==25.1.0

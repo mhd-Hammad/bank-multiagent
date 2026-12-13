@@ -94,3 +94,28 @@ drop trigger if exists audit_log_no_truncate on audit_log;
 create trigger audit_log_no_truncate
     before truncate on audit_log
     for each statement execute function audit_log_block_changes();
+
+-- step 6 login
+-- one login per customer and the password is stored only as a slow argon2id hash with its own salt
+-- after too many wrong tries locked_until stops further tries for a few minutes
+create table if not exists customer_logins (
+    customer_id      bigint primary key references customer_profiles (id),
+    password_hash    text not null,
+    failed_attempts  integer not null default 0,
+    locked_until     timestamptz,
+    updated_at       timestamptz not null default now()
+);
+
+-- one row per signed in browser
+-- the refresh token is stored only as a hash and the one before it is kept so a reused old token can be spotted
+-- a session ends when it is revoked or idle too long or older than the cap and the code checks all three
+create table if not exists sessions (
+    id                 uuid primary key default gen_random_uuid(),
+    customer_id        bigint not null references customer_profiles (id),
+    started_at         timestamptz not null default now(),
+    last_activity_at   timestamptz not null default now(),
+    refresh_hash       text not null unique,
+    prev_refresh_hash  text,
+    revoked_at         timestamptz
+);
+create index if not exists sessions_prev_refresh_idx on sessions (prev_refresh_hash);
