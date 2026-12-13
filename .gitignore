@@ -8,3 +8,5 @@ images/
 transcript/
 docx_images/
 docs/
+scripts/.mcp_servers.pids
+infra/mcp/*.env
