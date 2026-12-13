@@ -7,3 +7,4 @@ langchain-aws==1.10.3
 langchain-core==1.9.4
 httpx==0.29.0
 psycopg[binary]==3.3.10
+mcp==2.3.0
