@@ -10,7 +10,7 @@ from datetime import date
 import psycopg
 from psycopg.rows import dict_row
 
-from ..config import settings
+from .settings import BankLogins, endpoints
 
 
 # the row from customer_profiles
@@ -24,27 +24,43 @@ class Profile:
     address_verified_on: date
 
 
-# a short lived connection with dict rows
-@contextmanager
-def connection():
-    conn = psycopg.connect(
-        host=settings.bankapp_db_host,
-        port=settings.bankapp_db_port,
-        dbname=settings.bankapp_db_name,
-        user=settings.bankapp_db_user,
-        password=settings.bankapp_db_password.get_secret_value(),
-        row_factory=dict_row,
-        connect_timeout=5,
-    )
-    try:
-        yield conn
-    finally:
-        conn.close()
-
-
 class AppStore:
+    # an mcp server passes its own database address and small login and local mode passes nothing and gets the all powerful one
+    def __init__(
+        self,
+        user: str | None = None,
+        password: str | None = None,
+        host: str | None = None,
+        port: int | None = None,
+        dbname: str | None = None,
+    ) -> None:
+        if user is None or password is None:
+            logins = BankLogins()
+            user, password = logins.bankapp_db_user, logins.bankapp_db_password.get_secret_value()
+        self._user, self._password = user, password
+        self._host = host or endpoints.bankapp_db_host
+        self._port = port or endpoints.bankapp_db_port
+        self._dbname = dbname or endpoints.bankapp_db_name
+
+    # a short lived connection with dict rows
+    @contextmanager
+    def _connection(self):
+        conn = psycopg.connect(
+            host=self._host,
+            port=self._port,
+            dbname=self._dbname,
+            user=self._user,
+            password=self._password,
+            row_factory=dict_row,
+            connect_timeout=5,
+        )
+        try:
+            yield conn
+        finally:
+            conn.close()
+
     def get_profile(self, cif: str) -> Profile | None:
-        with connection() as conn:
+        with self._connection() as conn:
             row = conn.execute(
                 "select id, cif, fineract_client_id, segment, status, address_verified_on from customer_profiles where cif = %s",
                 (cif,),
@@ -53,7 +69,7 @@ class AppStore:
 
     # open flags for a customer keyed by account and transaction id
     def flags(self, profile_id: int) -> dict[tuple[int, int], str]:
-        with connection() as conn:
+        with self._connection() as conn:
             rows = conn.execute(
                 "select fineract_account_id, fineract_transaction_id, status from transaction_flags where customer_id = %s",
                 (profile_id,),
@@ -72,7 +88,7 @@ class AppStore:
         child_params: tuple = (),
         audit_action: str | None = None,
     ) -> tuple[int, str, bool]:
-        with connection() as conn, conn.transaction():
+        with self._connection() as conn, conn.transaction():
             row = conn.execute(
                 """insert into service_requests (customer_id, request_type, payload, idempotency_key)
                    values (%s, %s, %s::jsonb, %s)
@@ -101,13 +117,13 @@ class AppStore:
 
     # moves a request to its next state
     def set_request_status(self, request_id: int, status: str) -> None:
-        with connection() as conn:
+        with self._connection() as conn:
             conn.execute("update service_requests set status = %s, updated_at = now() where id = %s", (status, request_id))
             conn.commit()
 
     # true when a cheque book for this account is still on its way
     def has_open_cheque_book(self, profile_id: int, fineract_account_id: int) -> bool:
-        with connection() as conn:
+        with self._connection() as conn:
             row = conn.execute(
                 "select 1 from cheque_books where customer_id = %s and fineract_account_id = %s and status in ('requested', 'dispatched')",
                 (profile_id, fineract_account_id),
@@ -116,6 +132,6 @@ class AppStore:
 
     # records that the customer confirmed the address today
     def mark_address_verified(self, profile_id: int) -> None:
-        with connection() as conn:
+        with self._connection() as conn:
             conn.execute("update customer_profiles set address_verified_on = current_date where id = %s", (profile_id,))
             conn.commit()

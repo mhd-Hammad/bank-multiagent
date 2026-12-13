@@ -9,26 +9,36 @@ import httpx
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = ROOT / "infra" / ".env"
-BASE_URL = "https://localhost:8443/fineract-provider/api/v1"
+# every mcp server has its own file here and reads only that one
+MCP_ENV_DIR = ROOT / "infra" / "mcp"
+# the agent reads only this file and it holds the three server addresses and tokens
+AGENT_ENV_FILE = ROOT / "backend" / ".env"
+# 127.0.0.1 and not localhost because localhost tries ipv6 first and waits about 2 seconds
+BASE_URL = "https://127.0.0.1:8443/fineract-provider/api/v1"
 DEFAULT_USER = "mifos"
 DEFAULT_PASSWORD = "password"
 
 
-# reads key=value lines from the env file
-def read_env() -> dict[str, str]:
+# the env file of one mcp server
+def server_env_path(name: str) -> Path:
+    return MCP_ENV_DIR / f"{name}.env"
+
+
+# reads key=value lines from an env file and it is infra/.env unless another one is given
+def read_env(path: Path = ENV_FILE) -> dict[str, str]:
     values: dict[str, str] = {}
-    if ENV_FILE.exists():
-        for line in ENV_FILE.read_text().splitlines():
+    if path.exists():
+        for line in path.read_text().splitlines():
             if "=" in line and not line.lstrip().startswith("#"):
                 key, value = line.split("=", 1)
                 values[key.strip()] = value.strip()
     return values
 
 
-# sets a key in the env file and replaces the old line if there is one
-# it never prints the value
-def set_env(key: str, value: str) -> None:
-    lines = ENV_FILE.read_text().splitlines() if ENV_FILE.exists() else []
+# sets a key in an env file and replaces the old line if there is one
+# the file is infra/.env unless another one is given and it never prints the value
+def set_env(key: str, value: str, path: Path = ENV_FILE) -> None:
+    lines = path.read_text().splitlines() if path.exists() else []
     result, found = [], False
     for line in lines:
         if "=" in line and not line.lstrip().startswith("#") and line.split("=", 1)[0].strip() == key:
@@ -38,7 +48,19 @@ def set_env(key: str, value: str) -> None:
             result.append(line)
     if not found:
         result.append(f"{key}={value}")
-    ENV_FILE.write_text("\n".join(result) + "\n")
+    path.write_text("\n".join(result) + "\n")
+
+
+# removes a key from an env file and does nothing when it is not there
+def unset_env(key: str, path: Path = ENV_FILE) -> bool:
+    if not path.exists():
+        return False
+    lines = path.read_text().splitlines()
+    kept = [l for l in lines if not ("=" in l and not l.lstrip().startswith("#") and l.split("=", 1)[0].strip() == key)]
+    if len(kept) == len(lines):
+        return False
+    path.write_text("\n".join(kept) + "\n")
+    return True
 
 
 # makes a random password with upper lower digits and a symbol so it passes the policy

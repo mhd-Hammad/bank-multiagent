@@ -6,8 +6,8 @@ from datetime import date
 
 import httpx
 
-from ..config import settings
 from .client import BankError
+from .settings import BankLogins, endpoints
 
 
 # fineract sends dates as [year, month, day]
@@ -16,12 +16,16 @@ def to_date(value) -> date:
 
 
 class FineractApi:
-    def __init__(self) -> None:
+    # an mcp server passes its own address and small login and local mode passes nothing and gets the all powerful one
+    def __init__(self, user: str | None = None, password: str | None = None, url: str | None = None) -> None:
+        if user is None or password is None:
+            logins = BankLogins()
+            user, password = logins.fineract_api_user, logins.fineract_api_password.get_secret_value()
         self.http = httpx.Client(
-            base_url=settings.fineract_url,
-            auth=(settings.fineract_api_user, settings.fineract_api_password.get_secret_value()),
+            base_url=url or endpoints.fineract_url,
+            auth=(user, password),
             headers={"Fineract-Platform-TenantId": "default"},
-            verify=settings.fineract_verify_tls,
+            verify=endpoints.fineract_verify_tls,
             timeout=30,
         )
 
