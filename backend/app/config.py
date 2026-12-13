@@ -3,28 +3,12 @@
 # other files import settings from here so nothing is hardcoded elsewhere
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
-
-# what the model is told before every chat in step 2
-# it can look things up with tools but only for the customer id the user gives
-STEP2_SYSTEM_PROMPT = (
-    "You are the customer support assistant for Fictional Bank. "
-    "Answer politely and briefly. "
-    "You can look up balances and transactions and you can raise service requests "
-    "for statements, a change of address, a cheque book or a KYC document update using your tools. "
-    "Every tool needs the customer id which is the letters CIF followed by six digits. "
-    "If you do not have it yet ask the customer for it before using a tool and never suggest or guess an id. "
-    "Before you submit a cheque book request always confirm the delivery address with the customer "
-    "because the address on file may be outdated. "
-    "When the customer asks about a flagged or suspicious transaction look it up with the transactions tool using flagged_only true instead of asking them. "
-    "Only state facts that come from a tool result and never guess an amount or a date. "
-    "If a tool returns an error explain it simply and say what the customer can do. "
-    "Never ask for passwords, PINs, OTPs or full card numbers."
-)
 
 
 # one object with every setting and its default value
@@ -33,7 +17,13 @@ class Settings(BaseSettings):
     aws_region: str = "us-east-1"
     bedrock_model_id: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
     max_output_tokens: int = 1024
-    system_prompt: str = STEP2_SYSTEM_PROMPT
+
+    # routed is one router plus domain agents and single is the step 2 agent with every tool
+    agent_mode: Literal["routed", "single"] = "routed"
+    # a different model for one agent like {"router": "model id"} and the rest use bedrock_model_id
+    model_overrides: dict[str, str] = {}
+    # how many recent messages the router reads
+    router_history_messages: int = 10
     # which web pages may call this api from a browser
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 

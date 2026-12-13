@@ -115,4 +115,11 @@ def update_kyc_document(customer_id: str, document_type: str, document_number: s
     return respond(lambda: bank.update_kyc(customer_id, document_type, document_number))
 
 
-TOOLS = [get_balance, get_transactions, request_statement, change_address, request_cheque_book, update_kyc_document]
+# each domain agent gets only its own tools
+# the three that change data are in the service list only so no other agent can write
+ACCOUNT_TOOLS = [get_balance]
+TRANSACTION_TOOLS = [get_transactions, request_statement]
+SERVICE_TOOLS = [change_address, request_cheque_book, update_kyc_document]
+
+# the single agent baseline gets all of them
+TOOLS = ACCOUNT_TOOLS + TRANSACTION_TOOLS + SERVICE_TOOLS

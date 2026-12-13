@@ -87,7 +87,7 @@ def chunk_text(content) -> str:
 # says the server is up and which model it uses
 @app.get("/api/health")
 def health() -> dict:
-    return {"status": "ok", "model": settings.bedrock_model_id}
+    return {"status": "ok", "model": settings.bedrock_model_id, "agent_mode": settings.agent_mode}
 
 
 # takes the chat runs the agent and streams the reply
@@ -105,10 +105,10 @@ def chat(req: ChatRequest) -> StreamingResponse:
             last_step = None
             wrote = False
             # a step limit stops a tool loop that never ends
-            config = {"recursion_limit": settings.max_agent_steps * 2 + 1}
+            config = {"recursion_limit": settings.max_agent_steps * 2 + 3}
             for chunk, meta in graph.stream({"messages": history}, config=config, stream_mode="messages"):
                 # only the words the model writes go to the customer and never the tool results
-                if not isinstance(chunk, AIMessageChunk) or meta.get("langgraph_node") != "model":
+                if not isinstance(chunk, AIMessageChunk) or not str(meta.get("langgraph_node", "")).endswith("_model"):
                     continue
                 text = chunk_text(chunk.content)
                 if not text:
