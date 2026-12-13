@@ -18,8 +18,12 @@ class Settings(BaseSettings):
     bedrock_model_id: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
     max_output_tokens: int = 1024
 
+    # coordinated is a coordinator that calls the agents as tools
     # routed is one router plus domain agents and single is the step 2 agent with every tool
-    agent_mode: Literal["routed", "single"] = "routed"
+    agent_mode: Literal["coordinated", "routed", "single"] = "coordinated"
+    # how long one agent may work on a task and how many graph steps it gets
+    agent_timeout_seconds: int = 60
+    worker_recursion_limit: int = 9
     # a different model for one agent like {"router": "model id"} and the rest use bedrock_model_id
     model_overrides: dict[str, str] = {}
     # how many recent messages the router reads
