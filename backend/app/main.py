@@ -1,8 +1,8 @@
 # this file is the web api
-# it defines two urls
 # get /api/health checks the server is up
-# post /api/chat takes the chat and streams the reply back
-# flow is browser then check input then agent then bedrock then stream back
+# post /api/chat takes the chat and streams the reply back and only a signed in customer may call it
+# the login urls live in auth.py
+# flow is browser then check the token then agent then bedrock then stream back
 
 import json
 import logging
@@ -16,10 +16,16 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from pydantic import BaseModel, field_validator
 
 from .agent import STREAM_NODES, graph
+from .auth import SignedIn, router as auth_router
 from .config import settings
+from .context import run_config
+from .signing import signing_key
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("bank_agent")
+
+# stops the start right here with a clear message when the signing key has not been made yet
+signing_key()
 
 # the web app itself
 app = FastAPI(title="bank support agent")
@@ -28,8 +34,10 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization"],
+    allow_credentials=True,
 )
+app.include_router(auth_router)
 
 
 # one message in the chat with a role and some text
@@ -92,7 +100,7 @@ def health() -> dict:
 
 # takes the chat runs the agent and streams the reply
 @app.post("/api/chat")
-def chat(req: ChatRequest) -> StreamingResponse:
+def chat(req: ChatRequest, customer_id: str = SignedIn) -> StreamingResponse:
     # turn our messages into the type langgraph expects
     history = [
         HumanMessage(m.content) if m.role == "user" else AIMessage(m.content)
@@ -105,7 +113,8 @@ def chat(req: ChatRequest) -> StreamingResponse:
             last_step = None
             wrote = False
             # a step limit stops a tool loop that never ends
-            config = {"recursion_limit": settings.max_agent_steps * 2 + 3}
+            # the customer id comes from the signed token and goes to the tools through the config and never through the chat text
+            config = run_config(customer_id, recursion_limit=settings.max_agent_steps * 2 + 3)
             for chunk, meta in graph.stream({"messages": history}, config=config, stream_mode="messages"):
                 # only the words the model writes go to the customer and never the tool results
                 if not isinstance(chunk, AIMessageChunk) or meta.get("langgraph_node") not in STREAM_NODES:

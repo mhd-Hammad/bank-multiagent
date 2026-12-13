@@ -44,12 +44,32 @@ class Settings(BaseSettings):
     mcp_accounts_url: str = "http://127.0.0.1:8101/mcp"
     mcp_transactions_url: str = "http://127.0.0.1:8102/mcp"
     mcp_service_url: str = "http://127.0.0.1:8103/mcp"
-    mcp_accounts_token: SecretStr = SecretStr("")
-    mcp_transactions_token: SecretStr = SecretStr("")
-    mcp_service_token: SecretStr = SecretStr("")
     # how long one tool call to a server may take
     mcp_call_timeout_seconds: int = 30
-    # the agent reads only backend/.env which holds its three tokens and never infra/.env where the bank passwords are
+    # how long the signed token for one server lives
+    server_token_seconds: int = 60
+
+    # login and sessions
+    # the private key signs every token and only this process reads it
+    auth_private_key_file: Path = ROOT / "backend" / "keys" / "jwt_private.pem"
+    # the small database login that can reach only the login tables and never the bank data
+    auth_db_host: str = "127.0.0.1"
+    auth_db_port: int = 5433
+    auth_db_name: str = "bankapp"
+    auth_db_user: str = "auth_api"
+    auth_db_password: SecretStr = SecretStr("")
+    # the login token is short and a silent refresh makes a new one
+    access_token_minutes: int = 15
+    # a session ends after this long without a request
+    session_idle_minutes: int = 10
+    # and it ends this long after login whatever the activity
+    session_max_hours: int = 8
+    # after this many wrong passwords in a row the id is locked for a while
+    login_max_failures: int = 5
+    login_lock_minutes: int = 5
+    # the refresh cookie must be secure on https and it is off here because local development is plain http
+    refresh_cookie_secure: bool = False
+    # the agent reads only backend/.env and never infra/.env where the bank passwords are
     model_config = SettingsConfigDict(env_file=ROOT / "backend" / ".env", extra="ignore")
 
 
