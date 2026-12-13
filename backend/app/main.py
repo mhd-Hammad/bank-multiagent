@@ -15,7 +15,7 @@ from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from pydantic import BaseModel, field_validator
 
-from .agent import graph
+from .agent import STREAM_NODES, graph
 from .config import settings
 
 logging.basicConfig(level=logging.INFO)
@@ -108,7 +108,7 @@ def chat(req: ChatRequest) -> StreamingResponse:
             config = {"recursion_limit": settings.max_agent_steps * 2 + 3}
             for chunk, meta in graph.stream({"messages": history}, config=config, stream_mode="messages"):
                 # only the words the model writes go to the customer and never the tool results
-                if not isinstance(chunk, AIMessageChunk) or not str(meta.get("langgraph_node", "")).endswith("_model"):
+                if not isinstance(chunk, AIMessageChunk) or meta.get("langgraph_node") not in STREAM_NODES:
                     continue
                 text = chunk_text(chunk.content)
                 if not text:

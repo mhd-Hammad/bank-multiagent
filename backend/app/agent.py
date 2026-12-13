@@ -1,4 +1,5 @@
 # this file builds the agents
+# coordinated mode is a coordinator that calls the team agents as tools and writes the one answer
 # routed mode is a router that picks one team and then that team's agent answers
 # single mode is the step 2 agent that holds every tool and it stays as the baseline for the evals
 # each agent is a model node that may call its own tools in a loop until it has an answer
@@ -17,6 +18,7 @@ from pydantic import BaseModel
 
 from . import prompts
 from .config import settings
+from .delegation import make_delegate
 from .tools import ACCOUNT_TOOLS, SERVICE_TOOLS, TOOLS, TRANSACTION_TOOLS
 
 log = logging.getLogger("bank_agent")
@@ -102,12 +104,59 @@ def build_routed_graph():
     return builder.compile()
 
 
-# one agent with every tool and no router
-def build_single_graph():
+# one agent that runs on its own as a small graph of a model node and a tools node
+def compile_agent(name: str, tools: list, prompt: str):
     builder = StateGraph(AgentState)
-    add_agent(builder, "single", TOOLS, prompts.SINGLE_PROMPT)
-    builder.add_edge(START, "single_model")
+    add_agent(builder, name, tools, prompt)
+    builder.add_edge(START, f"{name}_model")
     return builder.compile()
 
 
-graph = build_routed_graph() if settings.agent_mode == "routed" else build_single_graph()
+# one agent with every tool and no router
+def build_single_graph():
+    return compile_agent("single", TOOLS, prompts.SINGLE_PROMPT)
+
+
+# a coordinator whose only tools are the three agents
+# each agent keeps its own bank tools and only the coordinator talks to the customer
+def build_coordinated_graph():
+    workers = {
+        "accounts": compile_agent("accounts", ACCOUNT_TOOLS, prompts.ACCOUNTS_WORKER_PROMPT),
+        "transactions": compile_agent("transactions", TRANSACTION_TOOLS, prompts.TRANSACTIONS_WORKER_PROMPT),
+        "service": compile_agent("service", SERVICE_TOOLS, prompts.SERVICE_WORKER_PROMPT),
+    }
+    delegates = [
+        make_delegate(
+            "accounts",
+            workers["accounts"],
+            "Ask the accounts agent for the customer's account balances. The task must include the customer id.",
+        ),
+        make_delegate(
+            "transactions",
+            workers["transactions"],
+            "Ask the transactions agent to list recent payments, find flagged or suspicious payments or request an account statement. "
+            "The task must include the customer id and for a statement the period and whether to email or download it.",
+        ),
+        make_delegate(
+            "service",
+            workers["service"],
+            "Ask the service agent to change an address, order a cheque book or update a KYC document. "
+            "The task must include the customer id and the details. Say in the task when the customer has confirmed.",
+        ),
+    ]
+    builder = StateGraph(AgentState)
+    add_agent(builder, "coordinator", delegates, prompts.COORDINATOR)
+    builder.add_edge(START, "coordinator_model")
+    return builder.compile()
+
+
+BUILDERS = {"coordinated": build_coordinated_graph, "routed": build_routed_graph, "single": build_single_graph}
+
+# only these nodes may write to the customer and the text of every other node stays internal
+STREAM_NODES = {
+    "coordinated": {"coordinator_model"},
+    "routed": {"accounts_model", "transactions_model", "service_model", "general_model"},
+    "single": {"single_model"},
+}[settings.agent_mode]
+
+graph = BUILDERS[settings.agent_mode]()
