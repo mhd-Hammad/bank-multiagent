@@ -1,7 +1,8 @@
 # gives each mcp server its own config file and the smallest access its job needs
-# per server it writes infra/mcp/NAME.env with that server's own port token and database and fineract logins
+# per server it writes infra/mcp/NAME.env with that server's own port and database and fineract logins and where the public key is
 # it makes the matching database login and fineract login with only the rights that server uses
-# it writes the three server addresses and tokens into backend/.env which is the only file the agent reads
+# it writes the three server addresses into backend/.env which is the only file the agent reads
+# the old shared secret token of step 5 is removed because a signed token from the api replaces it and auth_setup.py makes the keys
 # it moves any old MCP keys out of the shared infra/.env into the new files and keeps the same passwords
 # safe to run again because every step checks first and a password already saved is kept
 
@@ -74,7 +75,7 @@ def write_server_file(name: str) -> dict[str, str]:
 
     values = {
         "MCP_PORT": have.get("MCP_PORT") or str(PORTS[name]),
-        "MCP_TOKEN": pick("MCP_TOKEN", f"MCP_{upper}_TOKEN", lambda: secrets.token_hex(24)),
+        "MCP_JWT_PUBLIC_KEY_FILE": "infra/mcp/jwt_public.pem",
         "MCP_DB_HOST": DB_HOST,
         "MCP_DB_PORT": str(DB_PORT),
         "MCP_DB_NAME": DB_NAME,
@@ -86,17 +87,19 @@ def write_server_file(name: str) -> dict[str, str]:
     }
     MCP_ENV_DIR.mkdir(parents=True, exist_ok=True)
     if not path.exists():
-        path.write_text(f"# the {name} mcp server reads this file and nothing else does\n# it holds only this server's own address token and logins\n")
+        path.write_text(f"# the {name} mcp server reads this file and nothing else does\n# it holds only this server's own address and logins\n")
     for key, value in values.items():
         set_env(key, value, path)
+    # the shared secret of step 5 is gone for good
+    unset_env("MCP_TOKEN", path)
     return values
 
 
-# the agent gets the address and the token of each server and no bank login
+# the agent gets the address of each server and no bank login and no shared token
 def write_agent_file(name: str, values: dict[str, str]) -> None:
     upper = name.upper()
     set_env(f"MCP_{upper}_URL", f"http://127.0.0.1:{values['MCP_PORT']}/mcp", AGENT_ENV_FILE)
-    set_env(f"MCP_{upper}_TOKEN", values["MCP_TOKEN"], AGENT_ENV_FILE)
+    unset_env(f"MCP_{upper}_TOKEN", AGENT_ENV_FILE)
 
 
 # removes the old shared keys from infra/.env once the new file has them
@@ -160,7 +163,8 @@ def main() -> None:
         setup_fineract_user(fin, name, values["MCP_FINERACT_PASSWORD"])
         removed = drop_old_keys(name)
         print(f"{name}: wrote infra/mcp/{name}.env" + (f" and moved {len(removed)} old keys out of infra/.env" if removed else ""))
-    print("agent file backend/.env now holds the three server addresses and tokens")
+    print("agent file backend/.env now holds the three server addresses")
+    print("next run scripts/auth_setup.py for the signing keys")
 
 
 if __name__ == "__main__":

@@ -1,33 +1,41 @@
 # what the three mcp servers share
 # each server reads only its own file infra/mcp/NAME.env and never the shared infra/.env and never another server's file
-# that file holds the server's own port and token and its own database and fineract addresses and logins
-# every call must carry that server's own token as a bearer header and the token must be made for that exact server
-# the shared secret check is the step 5 stand in and step 6 swaps it for a signed token of the logged in customer
+# that file holds the server's own port and its own database and fineract addresses and logins and where the public key is
+# every call must carry a token signed by the api and made for this exact server and the token must not be expired
+# the server holds only the public key so it can check a token and can never make one
+# the customer id comes from the token and not from anything the model sent
 
-import hmac
+import logging
 from pathlib import Path
 
+import jwt
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app import tokens
 from app.bank.fineract import FineractApi
-from app.bank.service import BankService
+from app.bank.service import CIF_PATTERN, BankService
 from app.bank.store import AppStore
 
-ENV_DIR = Path(__file__).resolve().parents[2] / "infra" / "mcp"
+log = logging.getLogger("bank_mcp")
+
+ROOT = Path(__file__).resolve().parents[2]
+ENV_DIR = ROOT / "infra" / "mcp"
 # servers listen on this machine only and this is not read from a file so a typo can never open them to the network
 HOST = "127.0.0.1"
-# the address of the future login service that will issue the customer tokens in step 6
+# the address of the login service that issues the tokens
 ISSUER_URL = "http://127.0.0.1:8000"
 
 
 # everything one server needs and the keys in its file start with MCP_ like MCP_PORT and MCP_DB_PASSWORD
 class ServerSettings(BaseSettings):
     port: int
-    token: SecretStr
+    # the public key that checks tokens and a path that is not absolute counts from the project folder
+    jwt_public_key_file: Path = Path("infra/mcp/jwt_public.pem")
     db_host: str = "127.0.0.1"
     db_port: int = 5433
     db_name: str = "bankapp"
@@ -54,18 +62,37 @@ def load_settings(name: str) -> ServerSettings:
     return ServerSettings(_env_file=path)
 
 
-# accepts a call only when its bearer token is this server's own secret
-# the token it returns names this server as the resource so a token made for another server is refused
-class SharedSecretVerifier:
-    def __init__(self, secret: str, resource: str) -> None:
-        self._secret = secret.encode()
+# reads the public key and stops with a clear message when it has not been made yet
+def load_key(cfg: ServerSettings):
+    path = cfg.jwt_public_key_file if cfg.jwt_public_key_file.is_absolute() else ROOT / cfg.jwt_public_key_file
+    if not path.exists():
+        raise SystemExit(f"{path} does not exist. run scripts/auth_setup.py first")
+    return tokens.load_public_key(path)
+
+
+# accepts a call only when its bearer token is signed by the api and made for this exact server and not expired
+# the audience is the url of this server so a token made for another server is refused here
+class SignedTokenVerifier:
+    def __init__(self, public_key, resource: str) -> None:
+        self._key = public_key
         self._resource = resource
 
     async def verify_token(self, token: str) -> AccessToken | None:
-        # compare_digest takes the same time whatever the input so the secret cannot be guessed from timing
-        if not hmac.compare_digest(token.encode(), self._secret):
+        try:
+            claims = tokens.verify(token, self._key, self._resource)
+        except jwt.PyJWTError as error:
+            # only the kind of failure is logged and never the token
+            log.info("token refused: %s", type(error).__name__)
             return None
-        return AccessToken(token="shared-secret", client_id="bank-agent", scopes=[], expires_at=None, resource=self._resource, subject="bank-agent")
+        return AccessToken(token="signed", client_id=claims["iss"], scopes=[], expires_at=claims["exp"], resource=self._resource, subject=claims["sub"])
+
+
+# the signed in customer of the call that is running now
+# it is an empty text when the token names no customer like the one that only lists tools and the bank then refuses the call
+def customer_id() -> str:
+    access = get_access_token()
+    subject = access.subject if access else ""
+    return subject if subject and CIF_PATTERN.match(subject) else ""
 
 
 # builds one server and the bank it uses and the bank holds only this server's own addresses and logins
@@ -74,7 +101,7 @@ def make_server(name: str) -> tuple[MCPServer, BankService, ServerSettings]:
     resource = f"http://{HOST}:{cfg.port}/mcp"
     server = MCPServer(
         name=f"bank-{name}",
-        token_verifier=SharedSecretVerifier(cfg.token.get_secret_value(), resource),
+        token_verifier=SignedTokenVerifier(load_key(cfg), resource),
         auth=AuthSettings(issuer_url=ISSUER_URL, resource_server_url=resource, validate_token_resource=True),
     )
     bank = BankService(
