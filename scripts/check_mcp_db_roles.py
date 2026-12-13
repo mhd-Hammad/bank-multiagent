@@ -1,4 +1,6 @@
-# checks that each mcp database login can do its own job and is refused everything else
+# checks that each database login of the system can do its own job and is refused everything else
+# that is the three mcp logins and the auth_api login of the web api
+# no mcp login may touch the login tables and the auth_api login may touch only them
 # every test write is rolled back so nothing changes
 # one throwaway request row is made by the admin so the tests have something to point at and it is removed at the end
 # run it after mcp_setup.py and again after any change to the grants
@@ -8,7 +10,7 @@ import sys
 import psycopg
 from psycopg import errors
 
-from fineract_api import read_env, server_env_path
+from fineract_api import AGENT_ENV_FILE, read_env, server_env_path
 
 HOST, PORT, DB = "127.0.0.1", 5433, "bankapp"
 PREP_KEY = "role-check-prep"
@@ -25,6 +27,14 @@ UPDATE_VERIFIED = "update customer_profiles set address_verified_on = current_da
 UPDATE_SEGMENT = "update customer_profiles set segment = 'standard' where id = (select min(id) from customer_profiles)"
 UPDATE_STATUS = "update service_requests set status = 'received', updated_at = now() where id = (select min(id) from service_requests)"
 DELETE_REQUESTS = "delete from service_requests"
+SELECT_LOGINS = "select password_hash from customer_logins limit 1"
+SELECT_SESSIONS = "select id from sessions limit 1"
+SELECT_PROFILE_ID_CIF_STATUS = "select id, cif, status from customer_profiles limit 1"
+SELECT_SEGMENT = "select segment from customer_profiles limit 1"
+UPDATE_LOGIN_FAILS = "update customer_logins set failed_attempts = 0 where customer_id = (select min(customer_id) from customer_logins)"
+INSERT_SESSION = "insert into sessions (customer_id, refresh_hash) select id, 'role-check' from customer_profiles limit 1"
+UPDATE_SESSION = "update sessions set revoked_at = now() where id = (select id from sessions limit 1)"
+UPDATE_PASSWORD_HASH_OF_PROFILE = "update customer_profiles set status = 'active' where id = (select min(id) from customer_profiles)"
 
 # each login with the statements to try and whether each should work
 EXPECTED = {
@@ -32,16 +42,27 @@ EXPECTED = {
         (SELECT_PROFILES, True),
         (SELECT_FLAGS, False), (SELECT_CHEQUE, False), (SELECT_AUDIT, False),
         (INSERT_REQUEST, False), (INSERT_AUDIT, False), (UPDATE_VERIFIED, False), (DELETE_REQUESTS, False),
+        (SELECT_LOGINS, False), (SELECT_SESSIONS, False), (INSERT_SESSION, False),
     ],
     "transactions": [
         (SELECT_PROFILES, True), (SELECT_FLAGS, True), (INSERT_REQUEST, True), (INSERT_STATEMENT, True), (INSERT_AUDIT, True),
         (SELECT_CHEQUE, False), (INSERT_CHEQUE, False), (UPDATE_VERIFIED, False), (UPDATE_SEGMENT, False),
         (UPDATE_STATUS, False), (SELECT_AUDIT, False), (DELETE_REQUESTS, False),
+        (SELECT_LOGINS, False), (SELECT_SESSIONS, False), (INSERT_SESSION, False),
     ],
     "service": [
         (SELECT_PROFILES, True), (INSERT_REQUEST, True), (INSERT_CHEQUE, True), (INSERT_AUDIT, True),
         (UPDATE_VERIFIED, True), (UPDATE_STATUS, True), (SELECT_CHEQUE, True),
         (SELECT_FLAGS, False), (UPDATE_SEGMENT, False), (INSERT_STATEMENT, False), (SELECT_AUDIT, False), (DELETE_REQUESTS, False),
+        (SELECT_LOGINS, False), (SELECT_SESSIONS, False), (INSERT_SESSION, False),
+    ],
+    # the login of the web api reaches only the login tables and the three profile columns it needs
+    "auth_api": [
+        (SELECT_PROFILE_ID_CIF_STATUS, True), (SELECT_LOGINS, True), (UPDATE_LOGIN_FAILS, True),
+        (INSERT_SESSION, True), (UPDATE_SESSION, True), (SELECT_SESSIONS, True), (INSERT_AUDIT, True),
+        (SELECT_SEGMENT, False), (UPDATE_SEGMENT, False), (SELECT_FLAGS, False), (SELECT_CHEQUE, False),
+        (SELECT_AUDIT, False), (INSERT_REQUEST, False), (DELETE_REQUESTS, False), (UPDATE_VERIFIED, False),
+        (UPDATE_PASSWORD_HASH_OF_PROFILE, False),
     ],
 }
 
@@ -70,8 +91,13 @@ def main() -> int:
         root.execute("insert into service_requests (customer_id, request_type, payload, idempotency_key) select id, 'statement', '{}'::jsonb, %s from customer_profiles limit 1 on conflict do nothing", (PREP_KEY,))
     try:
         for name, checks in EXPECTED.items():
-            conn = psycopg.connect(host=HOST, port=PORT, dbname=DB, user=f"mcp_{name}", password=read_env(server_env_path(name))["MCP_DB_PASSWORD"], autocommit=False)
-            print(f"--- mcp_{name}")
+            # the mcp logins come from their own files and the auth_api login from the agent file
+            if name == "auth_api":
+                user, password = "auth_api", read_env(AGENT_ENV_FILE)["AUTH_DB_PASSWORD"]
+            else:
+                user, password = f"mcp_{name}", read_env(server_env_path(name))["MCP_DB_PASSWORD"]
+            conn = psycopg.connect(host=HOST, port=PORT, dbname=DB, user=user, password=password, autocommit=False)
+            print(f"--- {user}")
             for statement, should_allow in checks:
                 expected = "allowed" if should_allow else "refused"
                 result = attempt(conn, statement)
