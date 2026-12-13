@@ -23,6 +23,7 @@ class TransactionItem(BaseModel):
     date: date
     kind: str  # deposit or withdrawal
     amount: Decimal
+    currency: str
     channel: str | None
     description: str | None
     # shown when the customer or the bank flagged it as suspicious

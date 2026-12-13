@@ -111,6 +111,7 @@ class BankService:
                         date=to_date(t["date"]),
                         kind=label,
                         amount=Decimal(str(t["amount"])),
+                        currency=full["currency"]["code"],
                         channel=(t.get("paymentDetailData") or {}).get("paymentType", {}).get("name"),
                         description=t.get("note"),
                         flag_status=flags.get((item["id"], t["id"])),
