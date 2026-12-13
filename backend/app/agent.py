@@ -136,19 +136,19 @@ def build_coordinated_graph():
         make_delegate(
             "accounts",
             workers["accounts"],
-            "Ask the accounts agent for the customer's account balances. The task must include the customer id.",
+            "Ask the accounts agent for the customer's account balances.",
         ),
         make_delegate(
             "transactions",
             workers["transactions"],
             "Ask the transactions agent to list recent payments, find flagged or suspicious payments or request an account statement. "
-            "The task must include the customer id and for a statement the period and whether to email or download it.",
+            "For a statement the task must include the period and whether to email or download it.",
         ),
         make_delegate(
             "service",
             workers["service"],
             "Ask the service agent to change an address, order a cheque book or update a KYC document. "
-            "The task must include the customer id and the details. Say in the task when the customer has confirmed.",
+            "The task must include the details. Say in the task when the customer has confirmed.",
         ),
     ]
     builder = StateGraph(AgentState)

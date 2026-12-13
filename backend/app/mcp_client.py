@@ -1,26 +1,34 @@
 # the agent's side of mcp
 # at startup it asks each server which tools it has and wraps each one as a langchain tool
-# each call opens a short connection with that server's own token and closes it again so there is no session to go stale
-# this process then holds three tokens and no bank login and it never imports the bank code
+# each call opens a short connection and closes it again so there is no session to go stale
+# every call carries a new signed token that names the signed in customer and one server and lives about a minute
+# the token comes from the run config that the api filled in so the model never sees or chooses it
+# this process holds the signing key and no bank login and it never imports the bank code
 
 import asyncio
 import json
 import logging
 
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool
 from mcp.client.client import Client
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
+from . import tokens
 from .config import settings
+from .context import customer_of
+from .signing import signing_key
 
 log = logging.getLogger("bank_agent")
 
 SERVERS = ("accounts", "transactions", "service")
+# the name on the token that only lists tools and a server refuses every tool call that carries it
+DISCOVERY = "discovery"
 
 
-# the address and the secret token of one server
-def server_target(name: str) -> tuple[str, str]:
-    return getattr(settings, f"mcp_{name}_url"), getattr(settings, f"mcp_{name}_token").get_secret_value()
+# the address of one server
+def server_url(name: str) -> str:
+    return getattr(settings, f"mcp_{name}_url")
 
 
 # the error shape the model already knows from the local tools
@@ -28,21 +36,22 @@ def error_text(code: str, message: str) -> str:
     return json.dumps({"ok": False, "error": code, "message": message})
 
 
-# opens a client for one server with its bearer token on every request
-def open_client(name: str) -> Client:
-    url, token = server_target(name)
+# opens a client for one server and every request carries a new signed token made for that server and that customer
+def open_client(name: str, customer_id: str) -> Client:
+    url = server_url(name)
+    token = tokens.sign(signing_key(), customer_id or DISCOVERY, url, settings.server_token_seconds)
     http = create_mcp_http_client(headers={"Authorization": f"Bearer {token}"})
     return Client(streamable_http_client(url, http_client=http))
 
 
 async def list_server_tools(name: str) -> list:
-    async with open_client(name) as client:
+    async with open_client(name, DISCOVERY) as client:
         tools = await client.list_tools()
         return list(getattr(tools, "tools", tools))
 
 
-async def call_server_tool(name: str, tool: str, arguments: dict) -> str:
-    async with open_client(name) as client:
+async def call_server_tool(name: str, tool: str, arguments: dict, customer_id: str) -> str:
+    async with open_client(name, customer_id) as client:
         result = await client.call_tool(tool, arguments)
         text = "".join(getattr(part, "text", "") for part in result.content)
         failed = getattr(result, "is_error", getattr(result, "isError", False))
@@ -50,9 +59,9 @@ async def call_server_tool(name: str, tool: str, arguments: dict) -> str:
 
 
 # runs one tool call from normal code and always returns text the model can read and never raises
-def call_tool(name: str, tool: str, arguments: dict) -> str:
+def call_tool(name: str, tool: str, arguments: dict, customer_id: str) -> str:
     try:
-        return asyncio.run(asyncio.wait_for(call_server_tool(name, tool, arguments), settings.mcp_call_timeout_seconds))
+        return asyncio.run(asyncio.wait_for(call_server_tool(name, tool, arguments, customer_id), settings.mcp_call_timeout_seconds))
     except TimeoutError:
         log.warning("mcp tool %s on %s timed out", tool, name)
         return error_text("tool_timeout", "The bank tool took too long to answer.")
@@ -63,11 +72,12 @@ def call_tool(name: str, tool: str, arguments: dict) -> str:
 
 
 # wraps one server tool so langgraph can call it and the schema comes from the server
+# the config argument is filled in by langchain and is not part of the schema the model sees
 def make_tool(server: str, tool) -> StructuredTool:
     schema = getattr(tool, "input_schema", None) or getattr(tool, "inputSchema")
 
-    def run(**arguments) -> str:
-        return call_tool(server, tool.name, arguments)
+    def run(config: RunnableConfig, **arguments) -> str:
+        return call_tool(server, tool.name, arguments, customer_of(config))
 
     return StructuredTool(name=tool.name, description=tool.description or "", args_schema=schema, func=run)
 
@@ -80,7 +90,7 @@ def mcp_toolset() -> dict[str, list]:
         try:
             found = asyncio.run(list_server_tools(name))
         except Exception as error:
-            raise RuntimeError(f"cannot reach the {name} mcp server at {server_target(name)[0]}. start the servers with scripts/run_mcp_servers.py") from error
+            raise RuntimeError(f"cannot reach the {name} mcp server at {server_url(name)}. start the servers with scripts/run_mcp_servers.py") from error
         toolset[name] = [make_tool(name, t) for t in found]
         log.info("loaded %s tools from the %s server: %s", len(found), name, [t.name for t in found])
     return toolset

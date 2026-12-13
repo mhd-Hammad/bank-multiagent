@@ -46,6 +46,8 @@ class BankService:
     # finds the customer and refuses anyone who is blocked
     def _profile(self, cif: str) -> Profile:
         cif = (cif or "").strip().upper()
+        if not cif:
+            raise BankError("not_signed_in", "The customer is not signed in.")
         if not CIF_PATTERN.match(cif):
             raise BankError("invalid_customer_id", "A customer id looks like CIF followed by six digits.")
         profile = self.store.get_profile(cif)

@@ -12,10 +12,12 @@ from concurrent.futures import TimeoutError as AgentTimeout
 from typing import Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
 from .config import settings
+from .context import customer_of, run_config
 
 log = logging.getLogger("bank_agent")
 
@@ -34,7 +36,7 @@ class AgentReport(BaseModel):
 
 # the one argument every delegate takes
 class Task(BaseModel):
-    task: str = Field(description="One short task that includes the customer id and every detail the agent needs.")
+    task: str = Field(description="One short task with every detail the agent needs. The agent already knows who the customer is.")
 
 
 # plain text out of a model message that may hold a string or a list of blocks
@@ -83,14 +85,15 @@ def report_from_messages(agent: str, messages: list) -> AgentReport:
 
 # runs the agent in its own thread so a stuck call can be given up on
 # the context is copied so the streaming and tracing of the parent run still reach the agent
-def run_agent(agent, task: str) -> dict:
+def run_agent(agent, task: str, customer_id: str) -> dict:
     context = contextvars.copy_context()
     pool = ThreadPoolExecutor(max_workers=1)
+    # the signed in customer is handed on through the config and never through the task text the model writes
     future = pool.submit(
         context.run,
         agent.invoke,
         {"messages": [HumanMessage(task)]},
-        {"recursion_limit": settings.worker_recursion_limit},
+        run_config(customer_id, recursion_limit=settings.worker_recursion_limit),
     )
     try:
         return future.result(timeout=settings.agent_timeout_seconds)
@@ -101,14 +104,14 @@ def run_agent(agent, task: str) -> dict:
 
 # builds the tool the coordinator calls to reach one agent
 def make_delegate(name: str, agent, description: str) -> StructuredTool:
-    def delegate(task: str) -> str:
+    def delegate(task: str, config: RunnableConfig) -> str:
         started = time.time()
         task = (task or "").strip()
         if not task or len(task) > MAX_TASK_CHARS:
             report = AgentReport(agent=name, status="error", answer="The task was empty or too long.")
         else:
             try:
-                out = run_agent(agent, task)
+                out = run_agent(agent, task, customer_of(config))
                 report = report_from_messages(name, out["messages"])
             except AgentTimeout:
                 log.warning("agent %s timed out after %ss", name, settings.agent_timeout_seconds)

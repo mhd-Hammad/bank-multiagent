@@ -1,7 +1,8 @@
 # what each tool does once the model has called it
 # the local langchain tools and the mcp servers both call these same functions
 # each one takes the bank to use as its first argument and returns the json text the model reads
-# step 5 still has no login so the customer id is an argument and step 6 replaces it with the id from the token
+# the customer id is the second argument and it is never typed by the model
+# it comes from the signed token in the mcp servers and from the run config in local mode
 
 import json
 import logging

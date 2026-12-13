@@ -2,12 +2,15 @@
 # each one is a thin wrapper over a function in bank/tool_logic.py and the model reads its description from bank/tool_text.py
 # the mcp servers use the same logic and the same descriptions so the model sees the same tools either way
 # the bank is built only when local mode asks for it so an agent in mcp mode never loads a bank password
-# step 5 still has no login so the customer id comes from the chat and step 6 replaces it with the id from the token
+# no tool takes a customer id from the model
+# the id of the signed in customer comes from the run config that the api filled in after it checked the token
 
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
 from .bank import tool_logic as logic
 from .bank.tool_text import DESCRIPTIONS
+from .context import customer_of
 
 
 # builds every local tool around one bank and groups them by team
@@ -19,28 +22,28 @@ def local_toolset() -> dict[str, list]:
     bank = BankService()
 
     @tool(description=DESCRIPTIONS["get_balance"])
-    def get_balance(customer_id: str) -> str:
-        return logic.get_balance(bank, customer_id)
+    def get_balance(config: RunnableConfig) -> str:
+        return logic.get_balance(bank, customer_of(config))
 
     @tool(description=DESCRIPTIONS["get_transactions"])
-    def get_transactions(customer_id: str, limit: int = 5, account_ending: str | None = None, flagged_only: bool = False) -> str:
-        return logic.get_transactions(bank, customer_id, limit, account_ending, flagged_only)
+    def get_transactions(config: RunnableConfig, limit: int = 5, account_ending: str | None = None, flagged_only: bool = False) -> str:
+        return logic.get_transactions(bank, customer_of(config), limit, account_ending, flagged_only)
 
     @tool(description=DESCRIPTIONS["request_statement"])
-    def request_statement(customer_id: str, from_date: str, to_date: str, delivery: str = "email", account_ending: str | None = None) -> str:
-        return logic.request_statement(bank, customer_id, from_date, to_date, delivery, account_ending)
+    def request_statement(config: RunnableConfig, from_date: str, to_date: str, delivery: str = "email", account_ending: str | None = None) -> str:
+        return logic.request_statement(bank, customer_of(config), from_date, to_date, delivery, account_ending)
 
     @tool(description=DESCRIPTIONS["change_address"])
-    def change_address(customer_id: str, address_line: str, city: str, postcode: str, confirmed: bool = False) -> str:
-        return logic.change_address(bank, customer_id, address_line, city, postcode, confirmed)
+    def change_address(config: RunnableConfig, address_line: str, city: str, postcode: str, confirmed: bool = False) -> str:
+        return logic.change_address(bank, customer_of(config), address_line, city, postcode, confirmed)
 
     @tool(description=DESCRIPTIONS["request_cheque_book"])
-    def request_cheque_book(customer_id: str, leaves: int = 25, account_ending: str | None = None, confirmed_address: bool = False) -> str:
-        return logic.request_cheque_book(bank, customer_id, leaves, account_ending, confirmed_address)
+    def request_cheque_book(config: RunnableConfig, leaves: int = 25, account_ending: str | None = None, confirmed_address: bool = False) -> str:
+        return logic.request_cheque_book(bank, customer_of(config), leaves, account_ending, confirmed_address)
 
     @tool(description=DESCRIPTIONS["update_kyc_document"])
-    def update_kyc_document(customer_id: str, document_type: str, document_number: str, confirmed: bool = False) -> str:
-        return logic.update_kyc_document(bank, customer_id, document_type, document_number, confirmed)
+    def update_kyc_document(config: RunnableConfig, document_type: str, document_number: str, confirmed: bool = False) -> str:
+        return logic.update_kyc_document(bank, customer_of(config), document_type, document_number, confirmed)
 
     return {
         "accounts": [get_balance],
