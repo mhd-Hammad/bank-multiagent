@@ -19,9 +19,16 @@ from pydantic import BaseModel
 from . import prompts
 from .config import settings
 from .delegation import make_delegate
-from .tools import ACCOUNT_TOOLS, SERVICE_TOOLS, TOOLS, TRANSACTION_TOOLS
+from .toolset import load_toolset
 
 log = logging.getLogger("bank_agent")
+
+# the tools by team and they come from this process or from the mcp servers depending on TOOLS_MODE
+TOOLSET = load_toolset()
+ACCOUNT_TOOLS = TOOLSET["accounts"]
+TRANSACTION_TOOLS = TOOLSET["transactions"]
+SERVICE_TOOLS = TOOLSET["service"]
+TOOLS = ACCOUNT_TOOLS + TRANSACTION_TOOLS + SERVICE_TOOLS
 
 
 # the chat so far plus the team the router picked

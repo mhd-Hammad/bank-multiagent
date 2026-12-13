@@ -87,7 +87,7 @@ def chunk_text(content) -> str:
 # says the server is up and which model it uses
 @app.get("/api/health")
 def health() -> dict:
-    return {"status": "ok", "model": settings.bedrock_model_id, "agent_mode": settings.agent_mode}
+    return {"status": "ok", "model": settings.bedrock_model_id, "agent_mode": settings.agent_mode, "tools_mode": settings.tools_mode}
 
 
 # takes the chat runs the agent and streams the reply

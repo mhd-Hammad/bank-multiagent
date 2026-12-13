@@ -37,25 +37,20 @@ class Settings(BaseSettings):
     # stops a tool loop that never ends
     max_agent_steps: int = 8
 
-    # fineract core banking api, passwords come from infra/.env
-    fineract_url: str = "https://localhost:8443/fineract-provider/api/v1"
-    fineract_api_user: str = "mifos"
-    fineract_api_password: SecretStr = SecretStr("")
-    # local fineract uses a self signed certificate
-    fineract_verify_tls: bool = False
-
-    # our own database for what fineract has no place for
-    bankapp_db_host: str = "localhost"
-    bankapp_db_port: int = 5433
-    bankapp_db_name: str = "bankapp"
-    bankapp_db_user: str = "bankapp"
-    bankapp_db_password: SecretStr = SecretStr("")
-
-    # infra/.env first then backend/.env which wins when both set a value
-    model_config = SettingsConfigDict(
-        env_file=(ROOT / "infra" / ".env", ROOT / "backend" / ".env"),
-        extra="ignore",
-    )
+    # where the tools come from
+    # local runs the bank code inside this process and needs the bank logins
+    # mcp calls three separate servers and this process then holds only one token per server and no bank login
+    tools_mode: Literal["local", "mcp"] = "local"
+    mcp_accounts_url: str = "http://127.0.0.1:8101/mcp"
+    mcp_transactions_url: str = "http://127.0.0.1:8102/mcp"
+    mcp_service_url: str = "http://127.0.0.1:8103/mcp"
+    mcp_accounts_token: SecretStr = SecretStr("")
+    mcp_transactions_token: SecretStr = SecretStr("")
+    mcp_service_token: SecretStr = SecretStr("")
+    # how long one tool call to a server may take
+    mcp_call_timeout_seconds: int = 30
+    # the agent reads only backend/.env which holds its three tokens and never infra/.env where the bank passwords are
+    model_config = SettingsConfigDict(env_file=ROOT / "backend" / ".env", extra="ignore")
 
 
 # created once here and imported everywhere else
