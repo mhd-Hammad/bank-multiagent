@@ -88,6 +88,11 @@ def main() -> int:
         def notes() -> list[str]:
             return [m["content"] for m in client.get("/api/conversation", headers=headers).json()["messages"] if m["role"] == "assistant"]
 
+        # the last line the server wrote after a button press and the tone the page colours it with
+        def last_tone() -> tuple[str, str | None]:
+            last = client.get("/api/conversation", headers=headers).json()["messages"][-1]
+            return last["content"], last.get("tone")
+
         print("--- the model only prepares a change")
         before = current_address()
         proposal = propose(NEW_ADDRESS)
@@ -128,7 +133,7 @@ def main() -> int:
         report(current_address() == "41 Test Lane, Pune 411001", "the address on file is now the one on the card")
         row = action(a1)
         report(row["status"] == "done" and row["details"] == {} and row["result"].get("reference", "").startswith("ADR"), "state done and the exact values are wiped and the reference is kept")
-        report(notes() and notes()[-1] == body["message"], "the sentence written by code is saved in the chat")
+        report(last_tone() == (body["message"], "done"), "the sentence written by code is saved in the chat with the tone done")
         report(client.post(f"/api/actions/{a1}/confirm", headers=headers).status_code == 409, "confirming again -> 409")
         report(client.post(f"/api/actions/{a1}/cancel", headers=headers).status_code == 409, "cancelling after it ran -> 409")
 
@@ -140,7 +145,8 @@ def main() -> int:
         report(row["status"] == "cancelled" and row["details"] == {}, "state cancelled and the exact values are wiped")
         report(current_address() == "41 Test Lane, Pune 411001", "cancel changed nothing")
         report(client.post(f"/api/actions/{a2}/confirm", headers=headers).status_code == 409, "confirming after cancel -> 409")
-        report(notes()[-1] == "Cancelled. Nothing was changed.", "the cancel sentence is saved in the chat")
+        expected = "Address change to 52 Other Road, Pune 411002 was cancelled. Nothing was changed and your current address stays."
+        report(cancelled.json().get("message") == expected and last_tone() == (expected, "cancelled"), "the cancel sentence names the request and is saved with the tone cancelled")
 
         print("--- a newer proposal replaces the older one")
         a3 = propose({"address_line": "61 First Road", "city": "Pune", "postcode": "411003"})["action_id"]
@@ -186,8 +192,9 @@ def main() -> int:
         row = action(a7)
         report(row["summary"] == {"document_type": "PAN", "number_ending": pan[-4:]}, "the card shows only the last four characters")
         report(row["details"].get("number") == pan, "the full number is kept only until the action ends")
-        client.post(f"/api/actions/{a7}/cancel", headers=headers)
+        kyc_cancel = client.post(f"/api/actions/{a7}/cancel", headers=headers).json()
         report(action(a7)["details"] == {}, "and it is wiped after cancel")
+        report(f"PAN update (number ending {pan[-4:]}) was cancelled" in kyc_cancel.get("message", "") and pan not in kyc_cancel.get("message", ""), "the cancel sentence shows the last four only")
 
         print("--- a cheque book order stops when the address changed after the card")
         order = propose({"leaves": 10}, "request_cheque_book")
@@ -199,6 +206,7 @@ def main() -> int:
             bank.change_address(OWNER, "99 Binding Road", "Delhi", "110001")
             stopped = client.post(f"/api/actions/{a8}/confirm", headers=headers).json()
             report(stopped.get("status") == "failed" and "changed after you reviewed" in stopped.get("message", ""), f"confirm after the address changed -> {stopped.get('status')}")
+            report(last_tone()[1] == "failed", "and the line is saved with the tone failed")
             with admin() as root:
                 ordered = root.execute("select count(*) from cheque_books where customer_id = %s", (profile_ids[OWNER],)).fetchone()[0]
             report(ordered == 0 and action(a8)["status"] == "failed" and action(a8)["details"] == {}, "no cheque book was ordered and the details are wiped")
@@ -269,6 +277,7 @@ def main() -> int:
             root.execute("update customer_profiles set address_verified_on = %s where cif = %s", (original_verified, OWNER))
             ids = list(profile_ids.values())
             root.execute("delete from pending_actions where customer_id = any(%s)", (ids,))
+            root.execute("delete from chat_usage where customer_id = any(%s)", (ids,))
             root.execute("delete from service_requests where customer_id = any(%s) and created_at >= to_timestamp(%s)", (ids, started - 1))
             root.execute("delete from sessions where customer_id = any(%s)", (ids,))
             root.execute("set session_replication_role = replica")

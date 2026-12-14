@@ -49,6 +49,10 @@ UPDATE_PENDING_RESULT = "update pending_actions set result = '{}'::jsonb where i
 UPDATE_PENDING_KIND = "update pending_actions set kind = 'cheque_book' where id = (select id from pending_actions limit 1)"
 UPDATE_PENDING_EXPIRY = "update pending_actions set expires_at = now() + interval '1 day' where id = (select id from pending_actions limit 1)"
 DELETE_PENDING = "delete from pending_actions"
+SELECT_USAGE = "select conversations from chat_usage limit 1"
+INSERT_USAGE = "insert into chat_usage (customer_id, day, conversations) select customer_id, current_date + 400, 1 from sessions limit 1"
+UPDATE_USAGE = "update chat_usage set conversations = 1 where customer_id = (select customer_id from chat_usage limit 1)"
+DELETE_USAGE = "delete from chat_usage"
 SELECT_REFRESH_HASH = "select refresh_hash from sessions limit 1"
 SELECT_SESSION_COLS = "select id, customer_id, started_at, last_activity_at, revoked_at from sessions limit 1"
 UPDATE_PASSWORD_HASH_OF_PROFILE = "update customer_profiles set status = 'active' where id = (select min(id) from customer_profiles)"
@@ -60,14 +64,14 @@ EXPECTED = {
         (SELECT_FLAGS, False), (SELECT_CHEQUE, False), (SELECT_AUDIT, False),
         (INSERT_REQUEST, False), (INSERT_AUDIT, False), (UPDATE_VERIFIED, False), (DELETE_REQUESTS, False),
         (SELECT_LOGINS, False), (SELECT_SESSIONS, False), (INSERT_SESSION, False), (SELECT_CONV, False), (INSERT_MESSAGE, False),
-        (SELECT_PENDING, False), (INSERT_PENDING, False),
+        (SELECT_PENDING, False), (INSERT_PENDING, False), (SELECT_USAGE, False), (INSERT_USAGE, False),
     ],
     "transactions": [
         (SELECT_PROFILES, True), (SELECT_FLAGS, True), (INSERT_REQUEST, True), (INSERT_STATEMENT, True), (INSERT_AUDIT, True),
         (SELECT_CHEQUE, False), (INSERT_CHEQUE, False), (UPDATE_VERIFIED, False), (UPDATE_SEGMENT, False),
         (UPDATE_STATUS, False), (SELECT_AUDIT, False), (DELETE_REQUESTS, False),
         (SELECT_LOGINS, False), (SELECT_SESSIONS, False), (INSERT_SESSION, False), (SELECT_CONV, False), (INSERT_MESSAGE, False),
-        (SELECT_PENDING, False), (INSERT_PENDING, False),
+        (SELECT_PENDING, False), (INSERT_PENDING, False), (SELECT_USAGE, False), (INSERT_USAGE, False),
     ],
     "service": [
         (SELECT_PROFILES, True), (INSERT_REQUEST, True), (INSERT_CHEQUE, True), (INSERT_AUDIT, True),
@@ -77,6 +81,7 @@ EXPECTED = {
         # it makes a proposal and runs it later and moves it through its states but cannot change what the proposal says or when it ends
         (SELECT_PENDING, True), (SELECT_PENDING_DETAILS, True), (INSERT_PENDING, True), (UPDATE_PENDING_STATE, True), (UPDATE_PENDING_RESULT, True),
         (UPDATE_PENDING_KIND, False), (UPDATE_PENDING_EXPIRY, False), (DELETE_PENDING, False),
+        (SELECT_USAGE, False), (INSERT_USAGE, False),
     ],
     # the login of the web api reaches only the login tables and the three profile columns it needs
     "auth_api": [
@@ -85,7 +90,7 @@ EXPECTED = {
         (SELECT_SEGMENT, False), (UPDATE_SEGMENT, False), (SELECT_FLAGS, False), (SELECT_CHEQUE, False),
         (SELECT_AUDIT, False), (INSERT_REQUEST, False), (DELETE_REQUESTS, False), (UPDATE_VERIFIED, False),
         (UPDATE_PASSWORD_HASH_OF_PROFILE, False), (SELECT_CONV, False), (INSERT_MESSAGE, False),
-        (SELECT_PENDING, False), (INSERT_PENDING, False),
+        (SELECT_PENDING, False), (INSERT_PENDING, False), (SELECT_USAGE, False), (INSERT_USAGE, False),
     ],
     # the login of the chat store reaches only the conversation tables and five session columns
     "chat_api": [
@@ -97,6 +102,8 @@ EXPECTED = {
         (SELECT_PENDING, True), (UPDATE_PENDING_STATE, True), (INSERT_AUDIT, True),
         (SELECT_PENDING_DETAILS, False), (INSERT_PENDING, False), (UPDATE_PENDING_RESULT, False), (UPDATE_PENDING_KIND, False),
         (UPDATE_PENDING_EXPIRY, False), (DELETE_PENDING, False),
+        # it counts the conversations started each day and it can never delete the count
+        (SELECT_USAGE, True), (INSERT_USAGE, True), (UPDATE_USAGE, True), (DELETE_USAGE, False),
     ],
 }
 

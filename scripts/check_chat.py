@@ -3,7 +3,7 @@
 # a reload gets the same chat back and another customer sees nothing of it and logout and an ended session delete it
 # a second message while one is running is refused and the rate limit stops a flood
 # the history cut keeps the newest turns inside the budget and starts with the customer
-# three checks make a real model call so they cost a few cents and take about ten seconds
+# four checks make a real model call so they cost a few cents and take about ten seconds
 # start the api first and run chat_setup.py before that
 # the test sessions and the test lines in the audit log are removed at the end
 
@@ -19,11 +19,14 @@ from fineract_api import ROOT, read_env
 
 sys.path.insert(0, str(ROOT / "backend"))
 from app import limits  # noqa: E402
+from app.chat_store import ChatStore  # noqa: E402
 
 API = "http://127.0.0.1:8000"
 PASSWORD = "Demo@2026"
 # customers used only by this script
 MAIN, OTHER, LOGOUT, IDLE, BUSY, FLOOD = "CIF100001", "CIF100002", "CIF100112", "CIF100113", "CIF100114", "CIF100115"
+CAP_MESSAGES, CAP_DAY = "CIF100108", "CIF100109"
+EVERY_TEST_CUSTOMER = [MAIN, OTHER, LOGOUT, IDLE, BUSY, FLOOD, CAP_MESSAGES, CAP_DAY]
 
 
 def admin() -> psycopg.Connection:
@@ -69,6 +72,8 @@ def main() -> int:
         return 1
 
     with admin() as root:
+        # no count of conversations left over from an earlier run
+        root.execute("delete from chat_usage where customer_id in (select id from customer_profiles where cif = any(%s))", (EVERY_TEST_CUSTOMER,))
         print("--- the history cut and the guards")
         long = [("user" if i % 2 == 0 else "assistant", "x" * 900) for i in range(30)] + [("user", "last question")]
         kept = limits.trim_history(long, 2000)
@@ -104,7 +109,8 @@ def main() -> int:
 
         print("--- the server keeps the chat (real model calls)")
         status, reply = say(main_client, main_headers, "What is my balance?")
-        report(status == 200 and "831,310" in reply, f"first message answered -> {reply[:70]!r}")
+        # the model may write the amount with or without the thousands comma
+        report(status == 200 and ("831,310" in reply or "831310" in reply), f"first message answered -> {reply[:70]!r}")
         saved = main_client.get("/api/conversation", headers=main_headers).json()["messages"]
         report([m["role"] for m in saved] == ["user", "assistant"] and saved[0]["content"] == "What is my balance?", "the turn is saved as one user and one assistant message")
 
@@ -166,8 +172,44 @@ def main() -> int:
             codes = [flood_client.post("/api/chat", json={}, headers=flood_headers).status_code for _ in range(11)]
         report(codes[:10] == [422] * 10 and codes[10] == 429, f"ten requests pass and the eleventh is refused -> {codes[9]} then {codes[10]}")
 
+        print("--- 30 messages in a conversation and 5 conversations a day")
+        today = "(now() at time zone 'Asia/Kolkata')::date"
+
+        # a conversation that already holds 30 messages of the customer and then one more message
+        cap_client, cap_headers = login(CAP_MESSAGES)
+        sid = plant(cap_headers)
+        conversation = root.execute("select id from conversations where session_id = %s", (sid,)).fetchone()[0]
+        root.execute("insert into messages (conversation_id, role, content) select %s, 'user', 'planted ' || g from generate_series(1, 29) g", (conversation,))
+        usage = cap_client.get("/api/conversation", headers=cap_headers).json()["limits"]
+        report(usage["messages"] == 30 and usage["messages_max"] == 30, f"the page is told the count -> {usage['messages']} of {usage['messages_max']}")
+        full = cap_client.post("/api/chat", json={"message": "one more"}, headers=cap_headers)
+        report(full.status_code == 429 and "limit of 30 messages" in full.text, f"the 31st message is refused -> {full.status_code}")
+        report(cap_client.post("/api/conversation/reset", headers=cap_headers).status_code == 200, "a reset starts a new conversation")
+        usage = cap_client.get("/api/conversation", headers=cap_headers).json()["limits"]
+        report(usage["messages"] == 0 and not usage["has_conversation"], "the new conversation starts at zero")
+
+        # five conversations started in a day and the sixth is refused
+        store = ChatStore()
+        for _ in range(5):
+            day_client, day_headers = login(CAP_DAY)
+            store.open_conversation(session_of(day_headers))
+        usage = day_client.get("/api/conversation", headers=day_headers).json()["limits"]
+        report(usage["conversations_today"] == 5 and usage["conversations_max"] == 5, f"five conversations started -> {usage['conversations_today']} of {usage['conversations_max']}")
+        same_day = root.execute(f"select u.day = {today} from chat_usage u join customer_profiles p on p.id = u.customer_id where p.cif = %s", (CAP_DAY,)).fetchone()[0]
+        report(same_day, "the day is the calendar day in India")
+        report(day_client.post("/api/conversation/reset", headers=day_headers).status_code == 409, "a reset that would leave no conversation for today is refused -> 409")
+        sixth_client, sixth_headers = login(CAP_DAY)
+        refused = sixth_client.post("/api/chat", json={"message": "hello"}, headers=sixth_headers)
+        report(refused.status_code == 429 and "limit of 5 conversations" in refused.text, f"the sixth conversation is refused -> {refused.status_code}")
+        report(sixth_client.get("/api/conversation", headers=sixth_headers).json()["limits"]["conversations_today"] == 5, "a refused start is not counted")
+        status, reply = say(day_client, day_headers, "What is my balance?")
+        report(status == 200 and reply.strip() != "", "a conversation that already started keeps working at the limit (real model call)")
+        root.execute("update chat_usage set day = day - 1 where customer_id = (select id from customer_profiles where cif = %s)", (CAP_DAY,))
+        report(sixth_client.get("/api/conversation", headers=sixth_headers).json()["limits"]["conversations_today"] == 0, "the next day starts at zero")
+
         # cleanup of this script's own rows and the audit log only allows this with the replica role which a superuser has
-        tested = [MAIN, OTHER, LOGOUT, IDLE, BUSY, FLOOD]
+        tested = EVERY_TEST_CUSTOMER
+        root.execute("delete from chat_usage where customer_id in (select id from customer_profiles where cif = any(%s))", (tested,))
         root.execute("delete from sessions where customer_id in (select id from customer_profiles where cif = any(%s))", (tested,))
         root.execute("set session_replication_role = replica")
         root.execute("delete from audit_log where actor = 'auth' and occurred_at >= to_timestamp(%s)", (started - 1,))
