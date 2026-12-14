@@ -20,6 +20,8 @@ ROLE = "chat_api"
 # the messages of a deleted conversation go with it through the foreign key and need no delete right of their own
 GRANTS = [
     "select, insert, update, delete on conversations",
+    # the count of conversations started each day and it can never be deleted here
+    "select, insert, update on chat_usage",
     "select, insert on messages",
     "select (id, customer_id, started_at, last_activity_at, revoked_at) on sessions",
     # the prepared changes of step 7 as the card shows them and the details with the full values are not readable here
@@ -38,7 +40,7 @@ def main() -> None:
     set_env("CHAT_DB_USER", ROLE, AGENT_ENV_FILE)
     set_env("CHAT_DB_PASSWORD", password, AGENT_ENV_FILE)
     with admin() as conn:
-        missing = [t for t in ("conversations", "messages", "pending_actions") if not conn.execute("select to_regclass(%s)", (t,)).fetchone()[0]]
+        missing = [t for t in ("conversations", "messages", "pending_actions", "chat_usage") if not conn.execute("select to_regclass(%s)", (t,)).fetchone()[0]]
         if missing:
             sys.exit(f"missing tables {missing}. run scripts/app_db_setup.py first")
         exists = conn.execute("select 1 from pg_roles where rolname = %s", (ROLE,)).fetchone()

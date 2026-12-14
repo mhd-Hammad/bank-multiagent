@@ -140,6 +140,9 @@ create table if not exists messages (
     created_at       timestamptz not null default now()
 );
 create index if not exists messages_conversation_idx on messages (conversation_id, id);
+-- a line written by code after the customer pressed a button carries its outcome so the page can colour it
+-- a normal answer has no tone and this is safe to run again on a database that already has the table
+alter table messages add column if not exists tone text check (tone in ('done', 'cancelled', 'failed'));
 
 -- step 7 confirmation by pending action
 -- a write tool only saves what it wants to do here and the customer's click decides
@@ -159,3 +162,13 @@ create table if not exists pending_actions (
     result        jsonb
 );
 create index if not exists pending_actions_customer_idx on pending_actions (customer_id, status);
+
+-- step 7 limits per customer per day
+-- the chat itself is deleted when a session ends so the count of conversations started lives here
+-- day is the calendar day in India and one row is kept for each customer and day
+create table if not exists chat_usage (
+    customer_id    bigint not null references customer_profiles (id),
+    day            date not null,
+    conversations  integer not null default 0,
+    primary key (customer_id, day)
+);
