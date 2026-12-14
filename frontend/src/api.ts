@@ -9,8 +9,18 @@ export interface Session {
   customerId: string;
 }
 
+// a change that a write tool prepared and that waits for the customer to press confirm or cancel
+// summary is the card text and expires_in is the seconds left when the server sent it
+export interface PendingAction {
+  id: string;
+  kind: string;
+  summary: Record<string, string | number>;
+  expires_in: number;
+}
+
 interface Handlers {
   onDelta: (text: string) => void;
+  onConfirm: (action: PendingAction) => void;
   onError: (message: string) => void;
   // the session is over and the customer must sign in again
   onSignedOut: () => void;
@@ -90,17 +100,66 @@ async function authFetch(url: string, init: RequestInit): Promise<Response> {
   return response;
 }
 
-// post the chat then read the event stream
+// the chat the server saved for this login and the changes still waiting for a click so a reload can show both again
+export async function loadConversation(): Promise<{ messages: ChatMessage[]; pending: PendingAction[] }> {
+  try {
+    const response = await authFetch("/api/conversation", { method: "GET" });
+    if (!response.ok) return { messages: [], pending: [] };
+    return (await response.json()) as { messages: ChatMessage[]; pending: PendingAction[] };
+  } catch {
+    return { messages: [], pending: [] };
+  }
+}
+
+export interface Decision {
+  ok: boolean;
+  message: string;
+  // the card is finished and must go away whether or not it worked
+  closed: boolean;
+  signedOut?: boolean;
+}
+
+// the customer pressed confirm or cancel on a card and the server decides what happens
+// nothing the model writes can do this because only this button calls it
+export async function decideAction(id: string, decision: "confirm" | "cancel"): Promise<Decision> {
+  let response: Response;
+  try {
+    response = await authFetch(`/api/actions/${id}/${decision}`, { method: "POST" });
+  } catch {
+    return { ok: false, message: "Could not reach the bank. Please try again.", closed: false };
+  }
+  const body = (await response.json().catch(() => ({}))) as { message?: string; detail?: string };
+  if (response.ok) return { ok: true, message: body.message ?? "Done.", closed: true };
+  if (response.status === 401) return { ok: false, message: "Your session ended. Please sign in again.", closed: false, signedOut: true };
+  // not found and already decided and expired are final and a failure to reach the bank can be tried again
+  const final = [404, 409, 410].includes(response.status);
+  return { ok: false, message: body.detail ?? "That could not be done.", closed: final };
+}
+
+// asks the server to forget the chat so the next message starts a new one
+export async function resetConversation(): Promise<void> {
+  await authFetch("/api/conversation/reset", { method: "POST" }).catch(() => undefined);
+}
+
+// what the customer sees for a refused request
+const REFUSED: Record<number, string> = {
+  409: "Please wait for the last answer to finish.",
+  422: "That message could not be sent.",
+  429: "You are sending messages too fast. Please wait a moment.",
+};
+
+// post the new message then read the event stream
+// the server keeps the history so only the new message goes up
 // fetch is used because EventSource cannot send a body
 export async function streamChat(
-  messages: ChatMessage[],
+  message: string,
   handlers: Handlers,
   signal: AbortSignal,
 ): Promise<void> {
   const response = await authFetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messages }),
+    body: JSON.stringify({ message }),
     signal,
   });
 
@@ -109,11 +168,10 @@ export async function streamChat(
     return;
   }
   if (!response.ok || !response.body) {
-    handlers.onError(
-      response.status === 422
-        ? "That message could not be sent."
-        : "The assistant is unavailable right now.",
-    );
+    // the server says why when it refuses and the text is plain such as the one that asks to decide the waiting request first
+    const body = (await response.json().catch(() => ({}))) as { detail?: unknown };
+    const detail = typeof body.detail === "string" ? body.detail : undefined;
+    handlers.onError(detail ?? REFUSED[response.status] ?? "The assistant is unavailable right now.");
     return;
   }
 
@@ -131,6 +189,7 @@ export async function streamChat(
     if (!data) return;
     const payload = JSON.parse(data) as { text?: string; message?: string };
     if (event === "delta" && payload.text) handlers.onDelta(payload.text);
+    else if (event === "confirm") handlers.onConfirm(JSON.parse(data) as PendingAction);
     else if (event === "error") {
       handlers.onError(payload.message ?? "The assistant is unavailable right now.");
     }

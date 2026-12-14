@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  decideAction,
+  loadConversation,
+  resetConversation,
   restoreSession,
   signIn,
   signOut,
   streamChat,
   type ChatMessage,
+  type PendingAction,
   type Role,
   type Session,
 } from "./api";
@@ -125,21 +129,50 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // prepared changes that wait for the customer to press confirm or cancel
+  const [pending, setPending] = useState<PendingAction[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  // the server keeps the chat and the waiting changes so a reload shows them again
+  useEffect(() => {
+    void loadConversation().then((saved) => {
+      setMessages(saved.messages);
+      setPending(saved.pending);
+    });
+  }, []);
 
   // keep the newest message in view
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, error]);
+  }, [messages, error, pending]);
+
+  // the server closes the chat while a change waits so the box is closed here too
+  const waiting = pending.length > 0;
+
+  // a card is finished so it goes away and a line is added to the chat
+  function closeCard(id: string, line?: string) {
+    setPending((prev) => prev.filter((p) => p.id !== id));
+    if (line) setMessages((prev) => [...prev, { role: "assistant", content: line }]);
+  }
+
+  async function decide(action: PendingAction, decision: "confirm" | "cancel"): Promise<string | null> {
+    const result = await decideAction(action.id, decision);
+    if (result.signedOut) {
+      onSignedOut(result.message);
+      return null;
+    }
+    if (result.closed) closeCard(action.id, result.message);
+    // a failure to reach the bank keeps the card so the customer can press again
+    return result.closed ? null : result.message;
+  }
 
   async function send() {
     const text = input.trim();
     if (!text || busy) return;
 
-    const history: ChatMessage[] = [...messages, { role: "user", content: text }];
     // empty reply fills in as tokens arrive
-    setMessages([...history, { role: "assistant", content: "" }]);
+    setMessages([...messages, { role: "user", content: text }, { role: "assistant", content: "" }]);
     setInput("");
     setError(null);
     setBusy(true);
@@ -149,7 +182,7 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
 
     try {
       await streamChat(
-        history,
+        text,
         {
           onDelta: (delta) =>
             setMessages((prev) => {
@@ -158,6 +191,7 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
               next[next.length - 1] = { ...last, content: last.content + delta };
               return next;
             }),
+          onConfirm: (action) => setPending((prev) => (prev.some((p) => p.id === action.id) ? prev : [...prev, action])),
           onError: (message) => setError(message),
           onSignedOut: () => onSignedOut("Your session ended. Please sign in again."),
         },
@@ -179,6 +213,10 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
 
   function reset() {
     abortRef.current?.abort();
+    // a change still waiting is cancelled so it cannot come back after the page is opened again
+    pending.forEach((p) => void decideAction(p.id, "cancel"));
+    setPending([]);
+    void resetConversation();
     setMessages([]);
     setError(null);
     setInput("");
@@ -222,6 +260,14 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
           {messages.map((m, i) => (
             <Bubble key={i} role={m.role} text={m.content} />
           ))}
+          {pending.map((p) => (
+            <ActionCard
+              key={p.id}
+              action={p}
+              onDecide={(decision) => decide(p, decision)}
+              onExpire={() => closeCard(p.id, "That request ran out of time. Nothing was changed. Please ask again.")}
+            />
+          ))}
           {error && (
             <p role="alert" className="text-center text-sm text-red-600">
               {error}
@@ -241,13 +287,14 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
             value={input}
             onChange={(e) => setInput(e.target.value)}
             maxLength={4000}
-            placeholder="Type your message..."
+            disabled={waiting}
+            placeholder={waiting ? "Confirm or cancel the request above first" : "Type your message..."}
             aria-label="Message"
-            className="flex-1 rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:border-slate-900"
+            className="flex-1 rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:border-slate-900 disabled:bg-slate-100"
           />
           <button
             type="submit"
-            disabled={busy || !input.trim()}
+            disabled={busy || waiting || !input.trim()}
             className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-medium text-white disabled:opacity-40"
           >
             Send
@@ -258,6 +305,126 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
   );
 }
 
+const TITLES: Record<string, string> = {
+  change_of_address: "Change of address",
+  cheque_book: "Cheque book order",
+  kyc_update: "KYC document update",
+};
+
+// turns a key like delivery_address into a label like Delivery address
+function label(key: string): string {
+  const text = key.replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+// what pressing each button does and the words are fixed here and match what the server really does
+function effects(kind: string, s: Record<string, string | number>): { confirm: string; cancel: string } {
+  if (kind === "change_of_address") {
+    return {
+      confirm: `Your address on file changes to ${s.new_address} straight away and a request reference is created.`,
+      cancel: "Nothing changes and your current address stays.",
+    };
+  }
+  if (kind === "cheque_book") {
+    return {
+      confirm: `A cheque book of ${s.leaves} leaves is ordered for account ${s.account} and sent to ${s.delivery_address}. You cannot order another for this account until this one is delivered.`,
+      cancel: "Nothing is ordered.",
+    };
+  }
+  return {
+    confirm: `Your ${s.document_type} number ending ${s.number_ending} is saved on file and replaces the number of that type that is there now.`,
+    cancel: "Nothing changes and the number on file stays.",
+  };
+}
+
+// the card for one prepared change with the exact details and the two buttons
+// the countdown runs on this page and the server enforces the real time limit
+function ActionCard({
+  action,
+  onDecide,
+  onExpire,
+}: {
+  action: PendingAction;
+  onDecide: (decision: "confirm" | "cancel") => Promise<string | null>;
+  onExpire: () => void;
+}) {
+  // one second more than the server said so this page never closes the card before the server has
+  const [left, setLeft] = useState(action.expires_in + 1);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const what = effects(action.kind, action.summary);
+
+  useEffect(() => {
+    const timer = setInterval(() => setLeft((s) => s - 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // when the time is up the card goes away and the chat opens again
+  useEffect(() => {
+    if (left <= 0) onExpire();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [left <= 0]);
+
+  async function press(decision: "confirm" | "cancel") {
+    setBusy(true);
+    setProblem(await onDecide(decision));
+    setBusy(false);
+  }
+
+  const shown = Math.max(0, left);
+  return (
+    <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-slate-900">
+      <p className="font-semibold">{TITLES[action.kind] ?? "Request"}</p>
+      <p className="mb-2 text-xs text-slate-600">Check the details. Nothing changes until you press Confirm.</p>
+      <dl className="mb-3 space-y-1">
+        {Object.entries(action.summary).map(([key, value]) => (
+          <div key={key} className="flex gap-2">
+            <dt className="w-40 shrink-0 text-slate-600">{label(key)}</dt>
+            <dd className="break-words font-medium">{String(value)}</dd>
+          </div>
+        ))}
+      </dl>
+      <details className="mb-3 rounded-xl bg-white/70 px-3 py-2 text-xs">
+        <summary className="cursor-pointer font-medium text-slate-800">What will happen?</summary>
+        <ul className="mt-2 space-y-1.5 text-slate-700">
+          <li>
+            <span className="font-semibold">If you press Confirm:</span> {what.confirm}
+          </li>
+          <li>
+            <span className="font-semibold">If you press Cancel:</span> {what.cancel}
+          </li>
+          <li>
+            <span className="font-semibold">If you do nothing:</span> when the timer runs out the request expires and nothing changes.
+          </li>
+        </ul>
+      </details>
+      {problem && (
+        <p role="alert" className="mb-2 text-red-600">
+          {problem}
+        </p>
+      )}
+      <div className="flex items-center gap-2">
+        <button
+          onClick={() => void press("confirm")}
+          disabled={busy || left <= 0}
+          className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-medium text-white disabled:opacity-40"
+        >
+          Confirm
+        </button>
+        <button
+          onClick={() => void press("cancel")}
+          disabled={busy || left <= 0}
+          className="rounded-xl border border-slate-400 px-4 py-2 text-xs font-medium text-slate-800 disabled:opacity-40"
+        >
+          Cancel
+        </button>
+        <span className="ml-auto text-xs text-slate-600">
+          Expires in {Math.floor(shown / 60)}:{String(shown % 60).padStart(2, "0")}
+        </span>
+      </div>
+    </div>
+  );
+}
 function Bubble({ role, text }: { role: Role; text: string }) {
   const isUser = role === "user";
   return (
