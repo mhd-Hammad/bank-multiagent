@@ -121,16 +121,17 @@ class AuthStore:
         return row["customer_id"] if row else None
 
     # logout ends the session that holds this refresh token whether it is the current one or the one before
-    def revoke_by_refresh(self, refresh_hash: str) -> int | None:
+    # it returns the customer and the session that ended
+    def revoke_by_refresh(self, refresh_hash: str) -> tuple[int, str] | None:
         with self._connection() as conn:
             row = conn.execute(
                 """update sessions set revoked_at = now()
                    where (refresh_hash = %s or prev_refresh_hash = %s) and revoked_at is null
-                   returning customer_id""",
+                   returning customer_id, id""",
                 (refresh_hash, refresh_hash),
             ).fetchone()
             conn.commit()
-        return row["customer_id"] if row else None
+        return (row["customer_id"], str(row["id"])) if row else None
 
     # one line in the append only audit log and a failure here is logged and never stops the request
     def audit(self, action: str, customer_id: int | None, details: dict | None = None) -> None:

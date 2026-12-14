@@ -2,7 +2,7 @@
 # post /api/auth/login checks the password and starts a session
 # post /api/auth/refresh swaps the refresh cookie for a new login token while the session is allowed to live
 # post /api/auth/logout ends the session
-# current_customer is the check every protected url runs and it returns the customer id from the signed token and never from the request body
+# current_caller is the check every protected url runs and it returns the customer id from the signed token and never from the request body
 # a session ends when it is revoked or idle for session_idle_minutes or older than session_max_hours
 
 import hashlib
@@ -10,6 +10,7 @@ import logging
 import re
 import secrets
 import uuid
+from typing import NamedTuple
 
 import jwt
 from argon2 import PasswordHasher
@@ -19,13 +20,17 @@ from pydantic import BaseModel, field_validator
 
 from . import tokens
 from .auth_store import AuthStore
+from .chat_store import ChatStore
 from .config import settings
+from .limits import RateLimiter
 from .signing import signing_key
 
 log = logging.getLogger("bank_agent")
 
 router = APIRouter(prefix="/api/auth")
 store = AuthStore()
+chats = ChatStore()
+limiter = RateLimiter(settings.chat_rate_per_minute)
 hasher = PasswordHasher()
 # checked when the id is unknown so a wrong id takes as long as a wrong password and the two cannot be told apart
 DUMMY_HASH = hasher.hash("not-a-real-password")
@@ -142,16 +147,25 @@ def refresh(request: Request, response: Response) -> dict:
 def logout(request: Request, response: Response) -> dict:
     old = request.cookies.get(COOKIE)
     if old:
-        customer = store.revoke_by_refresh(hash_refresh(old))
-        if customer is not None:
+        ended = store.revoke_by_refresh(hash_refresh(old))
+        if ended is not None:
+            customer, session_id = ended
             store.audit("logout", customer)
+            # the conversation goes with the session
+            chats.delete_for_session(session_id)
     clear_refresh_cookie(response)
     return {"ok": True}
 
 
-# runs before every protected url and returns the customer id
+# who is calling and which session they are in
+class Caller(NamedTuple):
+    cif: str
+    session_id: str
+
+
+# runs before every protected url and returns who is calling
 # the token must be signed by us and made for the api and not expired and its session must still be open
-def current_customer(authorization: str | None = Header(default=None)) -> str:
+def current_caller(authorization: str | None = Header(default=None)) -> Caller:
     if not authorization or not authorization.startswith("Bearer "):
         raise unauthorized()
     try:
@@ -163,7 +177,16 @@ def current_customer(authorization: str | None = Header(default=None)) -> str:
     # the session must belong to the customer the token names
     if cif is None or cif != claims["sub"]:
         raise unauthorized()
-    return cif
+    return Caller(cif, session_id)
 
 
-SignedIn = Depends(current_customer)
+# the same check plus a limit on how many requests one customer may make in a minute
+# it runs before the body is read so a flood of bad requests is counted too
+def limited_caller(caller: Caller = Depends(current_caller)) -> Caller:
+    if not limiter.allow(caller.cif):
+        raise HTTPException(429, "You are sending messages too fast. Please wait a moment.")
+    return caller
+
+
+SignedIn = Depends(current_caller)
+SignedInLimited = Depends(limited_caller)
