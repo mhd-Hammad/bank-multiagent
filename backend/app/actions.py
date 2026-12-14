@@ -46,6 +46,15 @@ def done_text(kind: str, summary: dict, receipt: dict) -> str:
     return f"Done. Your {summary.get('document_type')} number ending {summary.get('number_ending')} has been saved. Reference {ref}."
 
 
+# the sentence after Cancel and it says which request was dropped and what stays as it was
+def cancelled_text(kind: str, summary: dict) -> str:
+    if kind == "change_of_address":
+        return f"Address change to {summary.get('new_address')} was cancelled. Nothing was changed and your current address stays."
+    if kind == "cheque_book":
+        return f"Cheque book order of {summary.get('leaves')} leaves for account {summary.get('account')} was cancelled. Nothing was ordered."
+    return f"{summary.get('document_type')} update (number ending {summary.get('number_ending')}) was cancelled. Nothing was changed and the number on file stays."
+
+
 # the action as the customer of this session sees it and a wrong id or somebody else's gives the same not found
 def load_action(caller: Caller, action_id: str) -> dict:
     try:
@@ -74,7 +83,7 @@ def confirm(action_id: str, caller: Caller = SignedIn) -> dict:
     result = json.loads(execute_action(caller.cif, row["id"]))
     if result.get("ok"):
         text = done_text(row["kind"], row["summary"], result.get("data") or {})
-        chats.add_note(caller.session_id, text)
+        chats.add_note(caller.session_id, text, "done")
         return {"status": "done", "message": text}
     code = result.get("error")
     if code == "action_expired":
@@ -85,7 +94,7 @@ def confirm(action_id: str, caller: Caller = SignedIn) -> dict:
         # the call may not have reached the bank so the card stays and the customer can press again
         raise HTTPException(502, "Could not reach the bank just now. Please try again.")
     text = f"That could not be completed. {result.get('message', '')} Nothing was changed.".replace("  ", " ")
-    chats.add_note(caller.session_id, text)
+    chats.add_note(caller.session_id, text, "failed")
     return {"status": "failed", "message": text}
 
 
@@ -96,6 +105,6 @@ def cancel(action_id: str, caller: Caller = SignedIn) -> dict:
     if not chats.cancel_pending(caller.session_id, row["id"]):
         # somebody decided it a moment ago
         raise HTTPException(409, "That request is already decided.")
-    text = "Cancelled. Nothing was changed."
-    chats.add_note(caller.session_id, text)
+    text = cancelled_text(row["kind"], row["summary"])
+    chats.add_note(caller.session_id, text, "cancelled")
     return {"status": "cancelled", "message": text}
