@@ -84,7 +84,9 @@ class SignedTokenVerifier:
             # only the kind of failure is logged and never the token
             log.info("token refused: %s", type(error).__name__)
             return None
-        return AccessToken(token="signed", client_id=claims["iss"], scopes=[], expires_at=claims["exp"], resource=self._resource, subject=claims["sub"])
+        # a scope is only there when the api put it in and the model's own calls never carry one
+        scopes = str(claims.get("scope", "")).split()
+        return AccessToken(token="signed", client_id=claims["iss"], scopes=scopes, expires_at=claims["exp"], resource=self._resource, subject=claims["sub"])
 
 
 # the signed in customer of the call that is running now
@@ -93,6 +95,12 @@ def customer_id() -> str:
     access = get_access_token()
     subject = access.subject if access else ""
     return subject if subject and CIF_PATTERN.match(subject) else ""
+
+
+# true when the token of the running call carries this scope
+def has_scope(name: str) -> bool:
+    access = get_access_token()
+    return bool(access and name in access.scopes)
 
 
 # builds one server and the bank it uses and the bank holds only this server's own addresses and logins

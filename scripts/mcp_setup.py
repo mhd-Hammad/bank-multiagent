@@ -39,6 +39,9 @@ DB_GRANTS = {
         "update (status, updated_at) on service_requests",
         "select, insert on cheque_books",
         "insert on audit_log",
+        # prepared changes waiting for a click and only the state columns can change after they are saved
+        "select, insert on pending_actions",
+        "update (status, decided_at, details, result) on pending_actions",
     ],
 }
 
