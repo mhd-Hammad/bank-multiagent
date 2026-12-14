@@ -29,6 +29,7 @@ from .context import run_config
 from .limits import ConversationGuard, trim_history
 from .redaction import LABELS, redact
 from .safe_logging import install as hide_identifiers_in_logs
+from .langfuse_trace import flush as flush_langfuse, tracing_for
 from .signing import signing_key
 
 logging.basicConfig(level=logging.INFO)
@@ -48,6 +49,13 @@ guard = ConversationGuard(settings.chat_request_seconds + 30)
 
 # the web app itself
 app = FastAPI(title="bank support agent")
+
+
+# sends the last traces to langfuse when the api stops
+@app.on_event("shutdown")
+def stop_tracing() -> None:
+    flush_langfuse()
+
 # only the listed pages may call the api from a browser
 app.add_middleware(
     CORSMiddleware,
@@ -192,7 +200,7 @@ def chat(req: ChatRequest, caller: Caller = SignedInLimited) -> StreamingRespons
             last_step = None
             # a step limit stops a tool loop that never ends
             # the customer id comes from the signed token and goes to the tools through the config and never through the chat text
-            config = run_config(caller.cif, recursion_limit=settings.max_agent_steps * 2 + 3)
+            config = run_config(caller.cif, recursion_limit=settings.max_agent_steps * 2 + 3, **tracing_for(caller.session_id))
             for chunk, meta in graph.stream({"messages": history}, config=config, stream_mode="messages"):
                 # one request may not run longer than the limit and the check runs each time the model sends a piece
                 if time.monotonic() - started > settings.chat_request_seconds:

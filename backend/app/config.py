@@ -77,6 +77,13 @@ class Settings(BaseSettings):
     auth_db_name: str = "bankapp"
     auth_db_user: str = "auth_api"
     auth_db_password: SecretStr = SecretStr("")
+
+    # tracing in langfuse and it sends names and times and token counts and never the words that were said
+    # it stays off when a key is missing
+    langfuse_enabled: bool = True
+    langfuse_public_key: str = ""
+    langfuse_secret_key: SecretStr = SecretStr("")
+    langfuse_host: str = "https://cloud.langfuse.com"
     # the login token is short and a silent refresh makes a new one
     access_token_minutes: int = 15
     # a session ends after this long without a request

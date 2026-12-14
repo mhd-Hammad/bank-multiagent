@@ -10,3 +10,4 @@ psycopg[binary]==3.3.10
 mcp==2.3.0
 PyJWT[crypto]==2.15.1
 argon2-cffi==25.1.0
+langfuse==5.3.0
