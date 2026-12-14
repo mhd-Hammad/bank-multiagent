@@ -1,12 +1,26 @@
 export type Role = "user" | "assistant";
 
+// tone is set only on the lines the server writes after a button press and it decides the colour
+export type Tone = "done" | "cancelled" | "failed";
+
 export interface ChatMessage {
   role: Role;
   content: string;
+  tone?: Tone;
 }
 
 export interface Session {
   customerId: string;
+}
+
+// how much of the daily and the per conversation allowance is used and the server counts and enforces it
+export interface Limits {
+  conversations_today: number;
+  conversations_max: number;
+  messages: number;
+  messages_max: number;
+  // true when this login already has a conversation and a reset would end it
+  has_conversation: boolean;
 }
 
 // a change that a write tool prepared and that waits for the customer to press confirm or cancel
@@ -24,6 +38,7 @@ interface Handlers {
   onError: (message: string) => void;
   // the session is over and the customer must sign in again
   onSignedOut: () => void;
+  onLimits: (limits: Limits) => void;
 }
 
 // the login token lives only in this variable so a script in the page cannot read it from storage
@@ -75,8 +90,8 @@ export async function signIn(
     return { error: "Could not reach the bank. Please try again." };
   }
   if (response.ok) return { session: (await readSession(response)) ?? undefined };
-  if (response.status === 422) return { error: "Enter a customer id like CIF100001 and your password." };
-  if (response.status === 401) return { error: "The customer id or password is not right." };
+  // a badly written id and a wrong password get the same words so the page tells nothing about which ids exist
+  if (response.status === 422 || response.status === 401) return { error: "The customer id or password is not right." };
   const body = (await response.json().catch(() => ({}))) as { detail?: string };
   return { error: body.detail ?? "Sign in is not available right now." };
 }
@@ -101,19 +116,20 @@ async function authFetch(url: string, init: RequestInit): Promise<Response> {
 }
 
 // the chat the server saved for this login and the changes still waiting for a click so a reload can show both again
-export async function loadConversation(): Promise<{ messages: ChatMessage[]; pending: PendingAction[] }> {
+export async function loadConversation(): Promise<{ messages: ChatMessage[]; pending: PendingAction[]; limits: Limits | null }> {
   try {
     const response = await authFetch("/api/conversation", { method: "GET" });
-    if (!response.ok) return { messages: [], pending: [] };
-    return (await response.json()) as { messages: ChatMessage[]; pending: PendingAction[] };
+    if (!response.ok) return { messages: [], pending: [], limits: null };
+    return (await response.json()) as { messages: ChatMessage[]; pending: PendingAction[]; limits: Limits };
   } catch {
-    return { messages: [], pending: [] };
+    return { messages: [], pending: [], limits: null };
   }
 }
 
 export interface Decision {
   ok: boolean;
   message: string;
+  tone: Tone;
   // the card is finished and must go away whether or not it worked
   closed: boolean;
   signedOut?: boolean;
@@ -126,19 +142,31 @@ export async function decideAction(id: string, decision: "confirm" | "cancel"): 
   try {
     response = await authFetch(`/api/actions/${id}/${decision}`, { method: "POST" });
   } catch {
-    return { ok: false, message: "Could not reach the bank. Please try again.", closed: false };
+    return { ok: false, message: "Could not reach the bank. Please try again.", tone: "failed", closed: false };
   }
-  const body = (await response.json().catch(() => ({}))) as { message?: string; detail?: string };
-  if (response.ok) return { ok: true, message: body.message ?? "Done.", closed: true };
-  if (response.status === 401) return { ok: false, message: "Your session ended. Please sign in again.", closed: false, signedOut: true };
+  const body = (await response.json().catch(() => ({}))) as { message?: string; detail?: string; status?: string };
+  // the server says how it ended and that decides the colour of the line
+  if (response.ok) {
+    const tone: Tone = body.status === "done" ? "done" : body.status === "cancelled" ? "cancelled" : "failed";
+    return { ok: true, message: body.message ?? "Done.", tone, closed: true };
+  }
+  if (response.status === 401) return { ok: false, message: "Your session ended. Please sign in again.", tone: "failed", closed: false, signedOut: true };
   // not found and already decided and expired are final and a failure to reach the bank can be tried again
   const final = [404, 409, 410].includes(response.status);
-  return { ok: false, message: body.detail ?? "That could not be done.", closed: final };
+  return { ok: false, message: body.detail ?? "That could not be done.", tone: final ? "cancelled" : "failed", closed: final };
 }
 
 // asks the server to forget the chat so the next message starts a new one
-export async function resetConversation(): Promise<void> {
-  await authFetch("/api/conversation/reset", { method: "POST" }).catch(() => undefined);
+// the server refuses a reset when it would end the chat and leave no conversation for today and then says why
+export async function resetConversation(): Promise<{ ok: boolean; message?: string; limits?: Limits }> {
+  try {
+    const response = await authFetch("/api/conversation/reset", { method: "POST" });
+    const body = (await response.json().catch(() => ({}))) as { detail?: unknown; limits?: Limits };
+    if (response.ok) return { ok: true, limits: body.limits };
+    return { ok: false, message: typeof body.detail === "string" ? body.detail : "The conversation could not be reset." };
+  } catch {
+    return { ok: false, message: "Could not reach the assistant. Please try again." };
+  }
 }
 
 // what the customer sees for a refused request
@@ -187,8 +215,9 @@ export async function streamChat(
       else if (line.startsWith("data:")) data += line.slice(5).trim();
     }
     if (!data) return;
-    const payload = JSON.parse(data) as { text?: string; message?: string };
+    const payload = JSON.parse(data) as { text?: string; message?: string; limits?: Limits };
     if (event === "delta" && payload.text) handlers.onDelta(payload.text);
+    else if (event === "done" && payload.limits) handlers.onLimits(payload.limits);
     else if (event === "confirm") handlers.onConfirm(JSON.parse(data) as PendingAction);
     else if (event === "error") {
       handlers.onError(payload.message ?? "The assistant is unavailable right now.");

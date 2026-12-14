@@ -8,8 +8,10 @@ import {
   signOut,
   streamChat,
   type ChatMessage,
+  type Limits,
   type PendingAction,
   type Role,
+  type Tone,
   type Session,
 } from "./api";
 
@@ -91,7 +93,7 @@ function Login({ notice, onSignedIn }: { notice: string | null; onSignedIn: (s: 
             onChange={(e) => setCustomerId(e.target.value)}
             maxLength={9}
             autoComplete="username"
-            placeholder="CIF100001"
+            placeholder="Your customer id"
             className="mt-1 w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:border-slate-900"
           />
         </label>
@@ -131,6 +133,8 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
   const [error, setError] = useState<string | null>(null);
   // prepared changes that wait for the customer to press confirm or cancel
   const [pending, setPending] = useState<PendingAction[]>([]);
+  // how much of the allowance is used and the server counts it and the page only shows it
+  const [limits, setLimits] = useState<Limits | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -139,6 +143,7 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
     void loadConversation().then((saved) => {
       setMessages(saved.messages);
       setPending(saved.pending);
+      setLimits(saved.limits);
     });
   }, []);
 
@@ -151,9 +156,9 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
   const waiting = pending.length > 0;
 
   // a card is finished so it goes away and a line is added to the chat
-  function closeCard(id: string, line?: string) {
+  function closeCard(id: string, line?: string, tone?: Tone) {
     setPending((prev) => prev.filter((p) => p.id !== id));
-    if (line) setMessages((prev) => [...prev, { role: "assistant", content: line }]);
+    if (line) setMessages((prev) => [...prev, { role: "assistant", content: line, tone }]);
   }
 
   async function decide(action: PendingAction, decision: "confirm" | "cancel"): Promise<string | null> {
@@ -162,7 +167,7 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
       onSignedOut(result.message);
       return null;
     }
-    if (result.closed) closeCard(action.id, result.message);
+    if (result.closed) closeCard(action.id, result.message, result.tone);
     // a failure to reach the bank keeps the card so the customer can press again
     return result.closed ? null : result.message;
   }
@@ -194,6 +199,7 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
           onConfirm: (action) => setPending((prev) => (prev.some((p) => p.id === action.id) ? prev : [...prev, action])),
           onError: (message) => setError(message),
           onSignedOut: () => onSignedOut("Your session ended. Please sign in again."),
+          onLimits: setLimits,
         },
         controller.signal,
       );
@@ -211,17 +217,34 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
     }
   }
 
-  function reset() {
+  async function reset() {
+    // the server may refuse and then nothing is cleared
+    const result = await resetConversation();
+    if (!result.ok) {
+      setError(result.message ?? "The conversation could not be reset.");
+      return;
+    }
     abortRef.current?.abort();
     // a change still waiting is cancelled so it cannot come back after the page is opened again
     pending.forEach((p) => void decideAction(p.id, "cancel"));
     setPending([]);
-    void resetConversation();
     setMessages([]);
     setError(null);
     setInput("");
+    if (result.limits) setLimits(result.limits);
   }
 
+  // what the allowance allows now
+  const noConversationsLeft = !!limits && limits.conversations_today >= limits.conversations_max;
+  const conversationFull = !!limits && limits.messages >= limits.messages_max;
+  const closedByLimit = conversationFull;
+  const hint = waiting
+    ? "Confirm or cancel the request above first"
+    : conversationFull
+      ? noConversationsLeft
+        ? "Daily limit reached. Please try again tomorrow."
+        : `This conversation reached ${limits?.messages_max} messages. Press Reset conversation to start a new one.`
+      : "Type your message...";
   async function leave() {
     abortRef.current?.abort();
     await signOut();
@@ -241,8 +264,10 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
           </div>
           <div className="flex gap-2">
             <button
-              onClick={reset}
-              className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+              onClick={() => void reset()}
+              disabled={!!limits && limits.has_conversation && noConversationsLeft}
+              title={limits && limits.has_conversation && noConversationsLeft ? "You have used all conversations for today" : undefined}
+              className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-40"
             >
               Reset conversation
             </button>
@@ -258,14 +283,14 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
         <main className="flex-1 space-y-3 overflow-y-auto bg-slate-50 p-4" aria-live="polite">
           <Bubble role="assistant" text={WELCOME} />
           {messages.map((m, i) => (
-            <Bubble key={i} role={m.role} text={m.content} />
+            <Bubble key={i} role={m.role} text={m.content} tone={m.tone} />
           ))}
           {pending.map((p) => (
             <ActionCard
               key={p.id}
               action={p}
               onDecide={(decision) => decide(p, decision)}
-              onExpire={() => closeCard(p.id, "That request ran out of time. Nothing was changed. Please ask again.")}
+              onExpire={() => closeCard(p.id, "That request ran out of time. Nothing was changed. Please ask again.", "cancelled")}
             />
           ))}
           {error && (
@@ -276,8 +301,14 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
           <div ref={bottomRef} />
         </main>
 
+        {limits && (
+          <p className="border-t border-slate-200 bg-white px-4 pt-2 text-center text-xs text-slate-500">
+            Messages {limits.messages} of {limits.messages_max} in this conversation · Conversations today {limits.conversations_today} of{" "}
+            {limits.conversations_max}
+          </p>
+        )}
         <form
-          className="flex gap-2 border-t border-slate-200 p-3"
+          className="flex gap-2 p-3"
           onSubmit={(e) => {
             e.preventDefault();
             void send();
@@ -287,14 +318,14 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
             value={input}
             onChange={(e) => setInput(e.target.value)}
             maxLength={4000}
-            disabled={waiting}
-            placeholder={waiting ? "Confirm or cancel the request above first" : "Type your message..."}
+            disabled={waiting || closedByLimit}
+            placeholder={hint}
             aria-label="Message"
             className="flex-1 rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:border-slate-900 disabled:bg-slate-100"
           />
           <button
             type="submit"
-            disabled={busy || waiting || !input.trim()}
+            disabled={busy || waiting || closedByLimit || !input.trim()}
             className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-medium text-white disabled:opacity-40"
           >
             Send
@@ -425,18 +456,21 @@ function ActionCard({
     </div>
   );
 }
-function Bubble({ role, text }: { role: Role; text: string }) {
+
+// the colour of a line written after a button press and a normal answer has none
+const TONES: Record<Tone, string> = {
+  done: "border border-emerald-300 bg-emerald-50 text-emerald-900",
+  cancelled: "border border-sky-300 bg-sky-50 text-sky-900",
+  failed: "border border-red-300 bg-red-50 text-red-900",
+};
+
+function Bubble({ role, text, tone }: { role: Role; text: string; tone?: Tone }) {
   const isUser = role === "user";
+  const look = tone ? TONES[tone] : isUser ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-900";
   return (
     <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
       {/* plain text only, react escapes it */}
-      <div
-        className={`max-w-[80%] whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-sm ${
-          isUser ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-900"
-        }`}
-      >
-        {text}
-      </div>
+      <div className={`max-w-[80%] whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-sm ${look}`}>{text}</div>
     </div>
   );
 }
