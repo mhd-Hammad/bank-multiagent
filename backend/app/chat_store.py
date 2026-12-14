@@ -20,6 +20,11 @@ log = logging.getLogger("bank_agent")
 MAX_ROWS = 200
 
 
+# raised when the customer has started all the conversations allowed for today
+class ChatLimit(Exception):
+    pass
+
+
 class ChatStore:
     # a short lived connection with dict rows
     @contextmanager
@@ -39,17 +44,50 @@ class ChatStore:
             conn.close()
 
     # finds the conversation of this session or starts it and returns its id
+    # starting a new one uses one of the customer's conversations for today and when none are left it raises ChatLimit
+    # the count and the new row are made in one transaction and one start at a time for a session so they cannot disagree
     def open_conversation(self, session_id: str) -> str:
-        with self._connection() as conn:
+        with self._connection() as conn, conn.transaction():
+            conn.execute("select pg_advisory_xact_lock(hashtext(%s))", (session_id,))
+            row = conn.execute("select id from conversations where session_id = %s", (session_id,)).fetchone()
+            if row:
+                conn.execute("update conversations set last_activity_at = now() where id = %s", (row["id"],))
+                return str(row["id"])
+            counted = conn.execute(
+                """insert into chat_usage (customer_id, day, conversations)
+                   select customer_id, (now() at time zone %s)::date, 1 from sessions where id = %s
+                   on conflict (customer_id, day) do update set conversations = chat_usage.conversations + 1
+                   where chat_usage.conversations < %s
+                   returning conversations""",
+                (settings.chat_timezone, session_id, settings.chat_max_conversations_per_day),
+            ).fetchone()
+            if counted is None:
+                raise ChatLimit(f"You have reached the limit of {settings.chat_max_conversations_per_day} conversations for today. Please try again tomorrow.")
             row = conn.execute(
-                """insert into conversations (session_id, customer_id)
-                   select id, customer_id from sessions where id = %s
-                   on conflict (session_id) do update set last_activity_at = now()
-                   returning id""",
+                "insert into conversations (session_id, customer_id) select id, customer_id from sessions where id = %s returning id",
                 (session_id,),
             ).fetchone()
-            conn.commit()
         return str(row["id"])
+
+    # the numbers the page shows and the checks use
+    # messages counts only what the customer sent and only turns that were saved
+    def usage(self, session_id: str) -> dict:
+        with self._connection() as conn:
+            row = conn.execute(
+                """select coalesce((select u.conversations from chat_usage u join sessions s on s.customer_id = u.customer_id
+                                    where s.id = %s and u.day = (now() at time zone %s)::date), 0) as started,
+                          (select count(*) from messages m join conversations c on c.id = m.conversation_id
+                           where c.session_id = %s and m.role = 'user') as sent,
+                          exists (select 1 from conversations where session_id = %s) as has_conversation""",
+                (session_id, settings.chat_timezone, session_id, session_id),
+            ).fetchone()
+        return {
+            "conversations_today": row["started"],
+            "conversations_max": settings.chat_max_conversations_per_day,
+            "messages": row["sent"],
+            "messages_max": settings.chat_max_messages,
+            "has_conversation": row["has_conversation"],
+        }
 
     # the newest messages in the order they were written
     def history(self, conversation_id: str) -> list[tuple[str, str]]:
@@ -80,11 +118,12 @@ class ChatStore:
     def messages_of_session(self, session_id: str) -> list[dict]:
         with self._connection() as conn:
             rows = conn.execute(
-                """select m.role, m.content from messages m join conversations c on c.id = m.conversation_id
+                """select m.role, m.content, m.tone from messages m join conversations c on c.id = m.conversation_id
                    where c.session_id = %s order by m.id""",
                 (session_id,),
             ).fetchall()
-        return [{"role": r["role"], "content": r["content"]} for r in rows]
+        # tone is sent only for the lines written after a button press
+        return [{"role": r["role"], "content": r["content"], **({"tone": r["tone"]} if r["tone"] else {})} for r in rows]
 
     # deletes the conversation of one session and its messages go with it
     def delete_for_session(self, session_id: str) -> None:
@@ -109,11 +148,12 @@ class ChatStore:
             conn.commit()
 
     # adds a sentence written by code to the conversation of the session so the model knows what the customer decided
-    def add_note(self, session_id: str, text: str) -> None:
+    # the tone says how the page colours it and it is done or cancelled or failed
+    def add_note(self, session_id: str, text: str, tone: str) -> None:
         with self._connection() as conn:
             conn.execute(
-                "insert into messages (conversation_id, role, content) select id, 'assistant', %s from conversations where session_id = %s",
-                (text, session_id),
+                "insert into messages (conversation_id, role, content, tone) select id, 'assistant', %s, %s from conversations where session_id = %s",
+                (text, tone, session_id),
             )
             conn.commit()
 

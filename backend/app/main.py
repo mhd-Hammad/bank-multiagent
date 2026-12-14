@@ -3,6 +3,7 @@
 # the confirm and cancel buttons live in actions.py
 # post /api/chat takes one new message and streams the reply back and only a signed in customer may call it
 # while a prepared change waits for a click the chat is closed with a 409 until the customer decides or the change expires
+# a customer may start 5 conversations a day and send 30 messages in each and the numbers are settings and go back to the page with every reply
 # get /api/conversation gives the saved chat back after a page reload and post /api/conversation/reset starts it again
 # the login urls live in auth.py
 # the server keeps the history so the browser sends only the new message and cannot forge earlier turns
@@ -22,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from .actions import router as actions_router
 from .agent import STREAM_NODES, graph
 from .auth import Caller, SignedIn, SignedInLimited, router as auth_router
-from .chat_store import ChatStore
+from .chat_store import ChatLimit, ChatStore
 from .config import settings
 from .context import run_config
 from .limits import ConversationGuard, trim_history
@@ -102,14 +103,25 @@ def purge() -> None:
 @app.get("/api/conversation")
 def conversation(caller: Caller = SignedIn) -> dict:
     purge()
-    return {"messages": chats.messages_of_session(caller.session_id), "pending": chats.pending_for_session(caller.session_id)}
+    return {
+        "messages": chats.messages_of_session(caller.session_id),
+        "pending": chats.pending_for_session(caller.session_id),
+        "limits": chats.usage(caller.session_id),
+    }
 
 
 # forgets the chat so the next message starts a new one
+# a new one uses a conversation of the day so when none are left a reset is refused because it would end this chat and leave none
 @app.post("/api/conversation/reset")
 def reset_conversation(caller: Caller = SignedIn) -> dict:
+    now = chats.usage(caller.session_id)
+    if now["has_conversation"] and now["conversations_today"] >= now["conversations_max"]:
+        raise HTTPException(
+            409,
+            f"You have used all {now['conversations_max']} conversations for today. Resetting would end this one and you could not start another until tomorrow.",
+        )
     chats.delete_for_session(caller.session_id)
-    return {"ok": True}
+    return {"ok": True, "limits": chats.usage(caller.session_id)}
 
 
 # takes the new message runs the agent on the saved history and streams the reply
@@ -120,7 +132,13 @@ def chat(req: ChatRequest, caller: Caller = SignedInLimited) -> StreamingRespons
     # this is checked here and not only in the page because anyone can call the api without the page
     if chats.pending_for_session(caller.session_id):
         raise HTTPException(409, "Please confirm or cancel the request above first.")
-    conversation_id = chats.open_conversation(caller.session_id)
+    try:
+        conversation_id = chats.open_conversation(caller.session_id)
+    except ChatLimit as limit:
+        raise HTTPException(429, str(limit))
+    # one conversation holds only so many customer messages and the next one needs a new conversation
+    if chats.usage(caller.session_id)["messages"] >= settings.chat_max_messages:
+        raise HTTPException(429, f"This conversation has reached its limit of {settings.chat_max_messages} messages. Please start a new conversation.")
     # a second message while the first is still being answered would mix up the history
     if not guard.acquire(conversation_id):
         raise HTTPException(409, "Please wait for the last answer to finish.")
@@ -171,7 +189,7 @@ def chat(req: ChatRequest, caller: Caller = SignedInLimited) -> StreamingRespons
             # none waited before this run so every waiting card is new
             for action in chats.pending_for_session(caller.session_id):
                 yield sse("confirm", action)
-            yield sse("done", {})
+            yield sse("done", {"limits": chats.usage(caller.session_id)})
         except Exception:
             # details stay in the server log
             log.exception("agent call failed")

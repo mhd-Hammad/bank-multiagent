@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     chat_history_token_budget: int = 6000
     # one chat request must finish within this many seconds
     chat_request_seconds: int = 90
+    # how many new conversations one customer may start in a calendar day and how many messages one conversation may hold
+    # a conversation starts with the first message after login or after reset and a message here is one the customer sent
+    chat_max_conversations_per_day: int = 5
+    chat_max_messages: int = 30
+    # the day starts and ends at midnight in this time zone
+    chat_timezone: str = "Asia/Kolkata"
 
     # where the tools come from
     # local runs the bank code inside this process and needs the bank logins
