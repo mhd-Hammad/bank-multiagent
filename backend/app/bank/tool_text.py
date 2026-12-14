@@ -16,19 +16,21 @@ DESCRIPTIONS = {
     ),
     "request_statement": "Request an account statement for a date range. Dates must be written as YYYY-MM-DD. delivery is email or download.",
     "change_address": (
-        "Change the address the bank holds for the customer. Needs the new street address, city and six digit postcode. "
-        "First call with confirmed false so the customer can check the details. "
-        "Call again with confirmed true only after they agree."
+        "Prepare a change of the address the bank holds for the customer. Needs the new street address, city and six digit postcode. "
+        "This changes nothing by itself. It shows the customer a card with the exact new address and they press Confirm or Cancel. "
+        "Tell the customer to check the card and never say the address is changed."
     ),
     "request_cheque_book": (
-        "Order a new cheque book of 10, 25 or 50 leaves. It is sent to the address on file which may be outdated. "
-        "First call with confirmed_address false to see the address on file and ask the customer to confirm it. "
-        "Call again with confirmed_address true only after the customer confirms. "
-        "If the address is wrong use change_address first."
+        "Prepare an order for a new cheque book of 10, 25 or 50 leaves. It would be sent to the address on file which may be outdated. "
+        "This orders nothing by itself. It shows the customer a card with the account and the delivery address and they press Confirm or Cancel. "
+        "If the address on the card is wrong they cancel and the address is changed first. "
+        "account_ending is the last four digits and is only needed when the customer has several accounts."
     ),
     "update_kyc_document": (
-        "Add or replace a KYC document number. document_type is PAN, Aadhaar or Passport. "
-        "First call with confirmed false so the customer can check it. "
-        "Call again with confirmed true only after they agree."
+        "Prepare an update of a KYC document number. document_type is PAN, Aadhaar or Passport. "
+        "This changes nothing by itself. It shows the customer a card with the document type and the last four characters and they press Confirm or Cancel."
+    ),
+    "execute_pending_action": (
+        "Runs a change that the customer confirmed with a button. This is not a tool for the model and a server refuses it unless the call is signed by the api after the customer pressed Confirm."
     ),
 }

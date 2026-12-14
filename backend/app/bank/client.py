@@ -6,7 +6,7 @@
 from datetime import date
 from typing import Protocol
 
-from .models import AccountBalance, AddressOnFile, RequestReceipt, TransactionItem
+from .models import AccountBalance, AddressOnFile, Proposal, RequestReceipt, TransactionItem
 
 
 # the one error type tools catch
@@ -31,11 +31,15 @@ class BankClient(Protocol):
     # raises a statement request for a date range
     def request_statement(self, cif: str, period_start: date, period_end: date, channel: str, account_no: str | None = None) -> RequestReceipt: ...
 
-    # replaces the address on file
-    def change_address(self, cif: str, line: str, city: str, postcode: str) -> RequestReceipt: ...
+    # the three changes below only prepare a pending action and change nothing until the customer confirms
+    # prepares a new address
+    def propose_change_address(self, cif: str, line: str, city: str, postcode: str) -> Proposal: ...
 
-    # orders a cheque book to the address on file
-    def request_cheque_book(self, cif: str, leaves: int, account_no: str | None = None) -> RequestReceipt: ...
+    # prepares a cheque book order to the address on file
+    def propose_cheque_book(self, cif: str, leaves: int, account_no: str | None = None) -> Proposal: ...
 
-    # adds or replaces a kyc document number like pan or aadhaar
-    def update_kyc(self, cif: str, document_type: str, document_number: str) -> RequestReceipt: ...
+    # prepares a kyc document number like pan or aadhaar
+    def propose_kyc(self, cif: str, document_type: str, document_number: str) -> Proposal: ...
+
+    # runs a prepared change after the customer pressed confirm and the model never calls this
+    def execute_pending(self, cif: str, action_id: str) -> RequestReceipt: ...

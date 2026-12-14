@@ -38,6 +38,16 @@ class AddressOnFile(BaseModel):
     last_confirmed_on: date
 
 
+# what comes back when a write tool only prepared a request that the customer must confirm
+# nothing in the bank has changed yet
+class Proposal(BaseModel):
+    action_id: str
+    kind: str
+    # what the customer sees on the card
+    summary: dict
+    expires_in_seconds: int
+
+
 # what comes back after a service request is raised
 class RequestReceipt(BaseModel):
     reference: str

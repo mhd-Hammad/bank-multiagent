@@ -2,15 +2,18 @@
 # it implements BankClient by joining fineract and our own tables
 # all the rules live here in code so the model cannot talk its way around them
 # the rules are input formats one open cheque book at a time and one request per idempotency key
+# the three changes never run when the model asks and the model only prepares them as a pending action
+# they run when the customer presses confirm and only once and only for the customer who owns them
 
 import hashlib
 import re
+import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
 from .client import BankError
 from .fineract import FineractApi, to_date
-from .models import AccountBalance, AddressOnFile, RequestReceipt, TransactionItem
+from .models import AccountBalance, AddressOnFile, Proposal, RequestReceipt, TransactionItem
 from .store import AppStore, Profile
 
 CIF_PATTERN = re.compile(r"^CIF\d{6}$")
@@ -25,6 +28,8 @@ KYC_PATTERNS = {
 STATEMENT_CHANNELS = ("email", "download")
 CHEQUE_LEAVES = (10, 25, 50)
 MAX_STATEMENT_DAYS = 366
+# how long a prepared change waits for the customer to press confirm
+PENDING_TTL_SECONDS = 300
 
 
 # shows only the last four characters of a number
@@ -165,13 +170,7 @@ class BankService:
 
     def change_address(self, cif: str, line: str, city: str, postcode: str) -> RequestReceipt:
         profile = self._profile(cif)
-        line, city, postcode = (line or "").strip(), (city or "").strip(), (postcode or "").strip()
-        if not 5 <= len(line) <= 100:
-            raise BankError("invalid_address", "The address line must be between 5 and 100 characters.")
-        if not CITY_PATTERN.match(city):
-            raise BankError("invalid_address", "The city name is not valid.")
-        if not POSTCODE_PATTERN.match(postcode):
-            raise BankError("invalid_address", "The postcode must be six digits.")
+        line, city, postcode = self._check_address(line, city, postcode)
         payload = {"line": line, "city": city, "postcode": postcode}
         request_id, status, duplicate = self.store.create_request(
             profile.id, "change_of_address", payload, idempotency_key("address", line, city, postcode), audit_action="change_of_address"
@@ -216,17 +215,7 @@ class BankService:
 
     def update_kyc(self, cif: str, document_type: str, document_number: str) -> RequestReceipt:
         profile = self._profile(cif)
-        document_type = (document_type or "").strip()
-        number = re.sub(r"\s", "", document_number or "").upper()
-        pattern = KYC_PATTERNS.get(document_type)
-        if pattern is None:
-            raise BankError("invalid_document", "Supported documents are PAN, Aadhaar and Passport.")
-        if not pattern.match(number):
-            raise BankError("invalid_document", f"That does not look like a valid {document_type} number.")
-        # fineract needs every document number to be unique so the same number is a no change
-        on_file = [i for i in self.fineract.identifiers(profile.fineract_client_id) if i["documentType"]["name"] == document_type]
-        if on_file and on_file[0].get("documentKey") == number:
-            raise BankError("no_change", f"That {document_type} number is already on file.")
+        document_type, number = self._check_kyc(profile, document_type, document_number)
         # the full number never goes into our tables or the model reply
         payload = {"document_type": document_type, "number": mask(number)}
         request_id, status, duplicate = self.store.create_request(
@@ -247,3 +236,117 @@ class BankService:
             self.store.set_request_status(request_id, "completed")
             status = "completed"
         return RequestReceipt(reference=f"KYC{request_id:06d}", request_type="kyc_update", status=status, duplicate=duplicate, details=payload)
+
+    # the address checks shared by the proposal and the change itself
+    def _check_address(self, line: str, city: str, postcode: str) -> tuple[str, str, str]:
+        line, city, postcode = (line or "").strip(), (city or "").strip(), (postcode or "").strip()
+        if not 5 <= len(line) <= 100:
+            raise BankError("invalid_address", "The address line must be between 5 and 100 characters.")
+        if not CITY_PATTERN.match(city):
+            raise BankError("invalid_address", "The city name is not valid.")
+        if not POSTCODE_PATTERN.match(postcode):
+            raise BankError("invalid_address", "The postcode must be six digits.")
+        return line, city, postcode
+
+    # the document checks shared by the proposal and the update itself
+    def _check_kyc(self, profile: Profile, document_type: str, document_number: str) -> tuple[str, str]:
+        document_type = (document_type or "").strip()
+        number = re.sub(r"\s", "", document_number or "").upper()
+        pattern = KYC_PATTERNS.get(document_type)
+        if pattern is None:
+            raise BankError("invalid_document", "Supported documents are PAN, Aadhaar and Passport.")
+        if not pattern.match(number):
+            raise BankError("invalid_document", f"That does not look like a valid {document_type} number.")
+        # fineract needs every document number to be unique so the same number is a no change
+        on_file = [i for i in self.fineract.identifiers(profile.fineract_client_id) if i["documentType"]["name"] == document_type]
+        if on_file and on_file[0].get("documentKey") == number:
+            raise BankError("no_change", f"That {document_type} number is already on file.")
+        return document_type, number
+
+    # saves the proposal and nothing in the bank changes until the customer confirms it
+    def _propose(self, profile: Profile, kind: str, details: dict, summary: dict) -> Proposal:
+        action_id, ttl = self.store.create_pending(profile.id, kind, details, summary, PENDING_TTL_SECONDS)
+        return Proposal(action_id=action_id, kind=kind, summary=summary, expires_in_seconds=ttl)
+
+    def propose_change_address(self, cif: str, line: str, city: str, postcode: str) -> Proposal:
+        profile = self._profile(cif)
+        line, city, postcode = self._check_address(line, city, postcode)
+        # fails now and not after the customer has pressed confirm
+        self._address(profile)
+        return self._propose(
+            profile,
+            "change_of_address",
+            {"line": line, "city": city, "postcode": postcode},
+            {"new_address": f"{line}, {city} {postcode}"},
+        )
+
+    def propose_cheque_book(self, cif: str, leaves: int, account_no: str | None = None) -> Proposal:
+        profile = self._profile(cif)
+        if leaves not in CHEQUE_LEAVES:
+            raise BankError("invalid_leaves", "A cheque book has 10, 25 or 50 leaves.")
+        account = self._pick_account(profile, account_no)
+        if self.store.has_open_cheque_book(profile.id, account["id"]):
+            raise BankError("cheque_book_pending", "A cheque book for this account is already on its way.")
+        address = self._address(profile)
+        delivery = f"{address.line}, {address.city} {address.postcode}"
+        # the exact address the customer sees is kept so a change in between stops the order
+        return self._propose(
+            profile,
+            "cheque_book",
+            {"leaves": leaves, "account_tail": account["accountNo"][-4:], "delivery_address": delivery},
+            {
+                "account": mask(account["accountNo"]),
+                "leaves": leaves,
+                "delivery_address": delivery,
+                "address_last_confirmed_on": address.last_confirmed_on.isoformat(),
+            },
+        )
+
+    def propose_kyc(self, cif: str, document_type: str, document_number: str) -> Proposal:
+        profile = self._profile(cif)
+        document_type, number = self._check_kyc(profile, document_type, document_number)
+        # the full number stays in the details only until the action ends and the card shows the last four
+        return self._propose(
+            profile,
+            "kyc_update",
+            {"document_type": document_type, "number": number},
+            {"document_type": document_type, "number_ending": number[-4:]},
+        )
+
+    # runs a prepared change after the customer pressed confirm
+    # only the owner can run it and only once and only before it runs out of time
+    def execute_pending(self, cif: str, action_id: str) -> RequestReceipt:
+        profile = self._profile(cif)
+        try:
+            action_id = str(uuid.UUID(str(action_id)))
+        except ValueError:
+            raise BankError("action_not_found", "There is no such request.")
+        self.store.expire_pending()
+        claimed = self.store.claim_pending(profile.id, action_id)
+        if claimed is None:
+            state = self.store.pending_status(profile.id, action_id)
+            if state is None:
+                raise BankError("action_not_found", "There is no such request.")
+            if state == "expired":
+                raise BankError("action_expired", "That request ran out of time. Nothing was changed.")
+            raise BankError("action_already_decided", f"That request is already {state}.")
+        details = claimed["details"]
+        try:
+            if claimed["kind"] == "change_of_address":
+                receipt = self.change_address(cif, details["line"], details["city"], details["postcode"])
+            elif claimed["kind"] == "cheque_book":
+                # the address must still be the one the customer saw
+                address = self._address(profile)
+                if f"{address.line}, {address.city} {address.postcode}" != details["delivery_address"]:
+                    raise BankError("changed", "The address on file changed after you reviewed the request. Nothing was ordered. Please ask again.")
+                receipt = self.request_cheque_book(cif, details["leaves"], details["account_tail"])
+            else:
+                receipt = self.update_kyc(cif, details["document_type"], details["number"])
+        except BankError as error:
+            self.store.finish_pending(action_id, False, {"error": error.code, "message": error.message})
+            raise
+        except Exception:
+            self.store.finish_pending(action_id, False, {"error": "internal_error"})
+            raise
+        self.store.finish_pending(action_id, True, receipt.model_dump(mode="json"))
+        return receipt

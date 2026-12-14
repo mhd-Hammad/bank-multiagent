@@ -135,3 +135,62 @@ class AppStore:
         with self._connection() as conn:
             conn.execute("update customer_profiles set address_verified_on = current_date where id = %s", (profile_id,))
             conn.commit()
+
+    # saves what a write tool wants to do and a newer one of the same kind replaces the older one that is still waiting
+    # the details of a replaced action are wiped
+    def create_pending(self, profile_id: int, kind: str, details: dict, summary: dict, ttl_seconds: int) -> tuple[str, int]:
+        with self._connection() as conn, conn.transaction():
+            conn.execute(
+                """update pending_actions set status = 'superseded', decided_at = now(), details = '{}'::jsonb
+                   where customer_id = %s and kind = %s and status = 'pending'""",
+                (profile_id, kind),
+            )
+            row = conn.execute(
+                """insert into pending_actions (customer_id, kind, details, summary, expires_at)
+                   values (%s, %s, %s::jsonb, %s::jsonb, now() + make_interval(secs => %s))
+                   returning id""",
+                (profile_id, kind, json.dumps(details), json.dumps(summary), ttl_seconds),
+            ).fetchone()
+            conn.execute(
+                "insert into audit_log (actor, customer_id, action, target, details) values ('agent', %s, 'action_proposed', %s, %s::jsonb)",
+                (profile_id, f"pending_action:{row['id']}", json.dumps(summary)),
+            )
+        return str(row["id"]), ttl_seconds
+
+    # marks the actions that ran out of time and wipes their details
+    def expire_pending(self) -> None:
+        with self._connection() as conn:
+            conn.execute("update pending_actions set status = 'expired', details = '{}'::jsonb where status = 'pending' and expires_at <= now()")
+            conn.commit()
+
+    # takes an action for running and only one caller can ever get it
+    # it must belong to this customer and still be waiting and not out of time
+    def claim_pending(self, profile_id: int, action_id: str) -> dict | None:
+        with self._connection() as conn, conn.transaction():
+            row = conn.execute(
+                """update pending_actions set status = 'executing', decided_at = now()
+                   where id = %s and customer_id = %s and status = 'pending' and expires_at > now()
+                   returning kind, details, summary""",
+                (action_id, profile_id),
+            ).fetchone()
+            if row:
+                conn.execute(
+                    "insert into audit_log (actor, customer_id, action, target) values ('customer', %s, 'action_confirmed', %s)",
+                    (profile_id, f"pending_action:{action_id}"),
+                )
+        return row
+
+    # the state of an action of this customer or nothing when it is not theirs
+    def pending_status(self, profile_id: int, action_id: str) -> str | None:
+        with self._connection() as conn:
+            row = conn.execute("select status from pending_actions where id = %s and customer_id = %s", (action_id, profile_id)).fetchone()
+        return row["status"] if row else None
+
+    # ends a claimed action and wipes its details
+    def finish_pending(self, action_id: str, ok: bool, result: dict) -> None:
+        with self._connection() as conn:
+            conn.execute(
+                "update pending_actions set status = %s, result = %s::jsonb, details = '{}'::jsonb where id = %s",
+                ("done" if ok else "failed", json.dumps(result), action_id),
+            )
+            conn.commit()
