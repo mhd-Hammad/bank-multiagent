@@ -83,7 +83,7 @@ function Login({ notice, onSignedIn }: { notice: string | null; onSignedIn: (s: 
       >
         <div>
           <h1 className="text-lg font-semibold text-slate-900">Fictional Bank</h1>
-          <p className="text-xs text-slate-500">Sign in to chat with us. Mock customers and mock data only.</p>
+          <p className="text-xs text-slate-500">Sign in to chat with our AI assistant. Mock customers and mock data only.</p>
         </div>
         {notice && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">{notice}</p>}
         <label className="block text-sm text-slate-700">
@@ -135,6 +135,10 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
   const [pending, setPending] = useState<PendingAction[]>([]);
   // how much of the allowance is used and the server counts it and the page only shows it
   const [limits, setLimits] = useState<Limits | null>(null);
+  // the assistant can be switched off by the bank and then the box stays closed and a banner says so
+  const [chatOn, setChatOn] = useState(true);
+  // a sentence from the server such as the one that says a number was removed from the message
+  const [notice, setNotice] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -144,6 +148,7 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
       setMessages(saved.messages);
       setPending(saved.pending);
       setLimits(saved.limits);
+      setChatOn(saved.chat_enabled);
     });
   }, []);
 
@@ -161,8 +166,8 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
     if (line) setMessages((prev) => [...prev, { role: "assistant", content: line, tone }]);
   }
 
-  async function decide(action: PendingAction, decision: "confirm" | "cancel"): Promise<string | null> {
-    const result = await decideAction(action.id, decision);
+  async function decide(action: PendingAction, decision: "confirm" | "cancel", documentNumber?: string): Promise<string | null> {
+    const result = await decideAction(action.id, decision, documentNumber);
     if (result.signedOut) {
       onSignedOut(result.message);
       return null;
@@ -180,6 +185,7 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
     setMessages([...messages, { role: "user", content: text }, { role: "assistant", content: "" }]);
     setInput("");
     setError(null);
+    setNotice(null);
     setBusy(true);
 
     const controller = new AbortController();
@@ -197,7 +203,27 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
               return next;
             }),
           onConfirm: (action) => setPending((prev) => (prev.some((p) => p.id === action.id) ? prev : [...prev, action])),
-          onError: (message) => setError(message),
+          onInputCleaned: (cleaned, why) => {
+            setNotice(why);
+            // the customer sees the message the way it was sent and not the way it was typed
+            setMessages((prev) => {
+              const next = [...prev];
+              const at = next.length - 2;
+              if (at >= 0 && next[at].role === "user") next[at] = { ...next[at], content: cleaned };
+              return next;
+            });
+          },
+          onReplace: (text) =>
+            setMessages((prev) => {
+              const next = [...prev];
+              const last = next[next.length - 1];
+              if (last && last.role === "assistant") next[next.length - 1] = { ...last, content: text };
+              return next;
+            }),
+          onError: (message) => {
+            setError(message);
+            if (message.includes("switched off")) setChatOn(false);
+          },
           onSignedOut: () => onSignedOut("Your session ended. Please sign in again."),
           onLimits: setLimits,
         },
@@ -237,8 +263,10 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
   // what the allowance allows now
   const noConversationsLeft = !!limits && limits.conversations_today >= limits.conversations_max;
   const conversationFull = !!limits && limits.messages >= limits.messages_max;
-  const closedByLimit = conversationFull;
-  const hint = waiting
+  const closedByLimit = conversationFull || !chatOn;
+  const hint = !chatOn
+    ? "The assistant is switched off for now"
+    : waiting
     ? "Confirm or cancel the request above first"
     : conversationFull
       ? noConversationsLeft
@@ -280,6 +308,16 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
           </div>
         </header>
 
+        {/* the customer is told they talk to an AI and how to reach a person */}
+        <p className="bg-slate-100 px-5 py-1.5 text-center text-xs text-slate-600">
+          You are chatting with an AI assistant. To speak to a person, contact your nearest branch.
+        </p>
+        {!chatOn && (
+          <p role="alert" className="bg-amber-100 px-5 py-2 text-center text-sm text-amber-900">
+            The assistant is switched off for now. Please contact your branch.
+          </p>
+        )}
+
         <main className="flex-1 space-y-3 overflow-y-auto bg-slate-50 p-4" aria-live="polite">
           <Bubble role="assistant" text={WELCOME} />
           {messages.map((m, i) => (
@@ -293,6 +331,7 @@ function Chat({ session, onSignedOut }: { session: Session; onSignedOut: (messag
               onExpire={() => closeCard(p.id, "That request ran out of time. Nothing was changed. Please ask again.", "cancelled")}
             />
           ))}
+          {notice && <p className="rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-center text-sm text-sky-900">{notice}</p>}
           {error && (
             <p role="alert" className="text-center text-sm text-red-600">
               {error}
@@ -363,7 +402,7 @@ function effects(kind: string, s: Record<string, string | number>): { confirm: s
     };
   }
   return {
-    confirm: `Your ${s.document_type} number ending ${s.number_ending} is saved on file and replaces the number of that type that is there now.`,
+    confirm: `The ${s.document_type} number you type in the field below is saved on file and replaces the number of that type that is there now. The number is sent only now and is never part of the chat.`,
     cancel: "Nothing changes and the number on file stays.",
   };
 }
@@ -376,13 +415,16 @@ function ActionCard({
   onExpire,
 }: {
   action: PendingAction;
-  onDecide: (decision: "confirm" | "cancel") => Promise<string | null>;
+  onDecide: (decision: "confirm" | "cancel", documentNumber?: string) => Promise<string | null>;
   onExpire: () => void;
 }) {
   // one second more than the server said so this page never closes the card before the server has
   const [left, setLeft] = useState(action.expires_in + 1);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // the document number is typed here and stays in this box and goes only with the confirm click
+  const [documentNumber, setDocumentNumber] = useState("");
+  const needsNumber = action.kind === "kyc_update";
   const what = effects(action.kind, action.summary);
 
   useEffect(() => {
@@ -398,8 +440,10 @@ function ActionCard({
 
   async function press(decision: "confirm" | "cancel") {
     setBusy(true);
-    setProblem(await onDecide(decision));
+    const message = await onDecide(decision, decision === "confirm" && needsNumber ? documentNumber.trim() : undefined);
+    setProblem(message);
     setBusy(false);
+    // a wrong number stays in the box so it can be fixed but a finished card takes it away with it
   }
 
   const shown = Math.max(0, left);
@@ -415,6 +459,22 @@ function ActionCard({
           </div>
         ))}
       </dl>
+      {needsNumber && (
+        <label className="mb-3 block text-xs text-slate-700">
+          {String(action.summary.document_type)} number
+          {/* a password box shows dots so the number is not shown on the screen and the browser is told not to remember it */}
+          <input
+            type="password"
+            value={documentNumber}
+            onChange={(e) => setDocumentNumber(e.target.value)}
+            maxLength={30}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="Type it here, not in the chat"
+            className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-slate-900"
+          />
+        </label>
+      )}
       <details className="mb-3 rounded-xl bg-white/70 px-3 py-2 text-xs">
         <summary className="cursor-pointer font-medium text-slate-800">What will happen?</summary>
         <ul className="mt-2 space-y-1.5 text-slate-700">
@@ -437,7 +497,7 @@ function ActionCard({
       <div className="flex items-center gap-2">
         <button
           onClick={() => void press("confirm")}
-          disabled={busy || left <= 0}
+          disabled={busy || left <= 0 || (needsNumber && !documentNumber.trim())}
           className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-medium text-white disabled:opacity-40"
         >
           Confirm

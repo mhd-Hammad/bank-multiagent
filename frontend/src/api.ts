@@ -39,6 +39,10 @@ interface Handlers {
   // the session is over and the customer must sign in again
   onSignedOut: () => void;
   onLimits: (limits: Limits) => void;
+  // the server hid some personal numbers in the typed message and sends the cleaned text and a sentence that says why
+  onInputCleaned: (text: string, notice: string) => void;
+  // the server hid an identifier in the reply and sends the whole reply again
+  onReplace: (text: string) => void;
 }
 
 // the login token lives only in this variable so a script in the page cannot read it from storage
@@ -116,13 +120,18 @@ async function authFetch(url: string, init: RequestInit): Promise<Response> {
 }
 
 // the chat the server saved for this login and the changes still waiting for a click so a reload can show both again
-export async function loadConversation(): Promise<{ messages: ChatMessage[]; pending: PendingAction[]; limits: Limits | null }> {
+export async function loadConversation(): Promise<{
+  messages: ChatMessage[];
+  pending: PendingAction[];
+  limits: Limits | null;
+  chat_enabled: boolean;
+}> {
   try {
     const response = await authFetch("/api/conversation", { method: "GET" });
-    if (!response.ok) return { messages: [], pending: [], limits: null };
-    return (await response.json()) as { messages: ChatMessage[]; pending: PendingAction[]; limits: Limits };
+    if (!response.ok) return { messages: [], pending: [], limits: null, chat_enabled: true };
+    return (await response.json()) as { messages: ChatMessage[]; pending: PendingAction[]; limits: Limits; chat_enabled: boolean };
   } catch {
-    return { messages: [], pending: [], limits: null };
+    return { messages: [], pending: [], limits: null, chat_enabled: true };
   }
 }
 
@@ -137,10 +146,16 @@ export interface Decision {
 
 // the customer pressed confirm or cancel on a card and the server decides what happens
 // nothing the model writes can do this because only this button calls it
-export async function decideAction(id: string, decision: "confirm" | "cancel"): Promise<Decision> {
+// a document number is sent only with the confirm click of a document update and goes to the server and never into the chat
+export async function decideAction(id: string, decision: "confirm" | "cancel", documentNumber?: string): Promise<Decision> {
   let response: Response;
   try {
-    response = await authFetch(`/api/actions/${id}/${decision}`, { method: "POST" });
+    response = await authFetch(`/api/actions/${id}/${decision}`, {
+      method: "POST",
+      ...(documentNumber
+        ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ document_number: documentNumber }) }
+        : {}),
+    });
   } catch {
     return { ok: false, message: "Could not reach the bank. Please try again.", tone: "failed", closed: false };
   }
@@ -215,8 +230,10 @@ export async function streamChat(
       else if (line.startsWith("data:")) data += line.slice(5).trim();
     }
     if (!data) return;
-    const payload = JSON.parse(data) as { text?: string; message?: string; limits?: Limits };
+    const payload = JSON.parse(data) as { text?: string; message?: string; limits?: Limits; notice?: string };
     if (event === "delta" && payload.text) handlers.onDelta(payload.text);
+    else if (event === "input_cleaned") handlers.onInputCleaned(payload.text ?? "", payload.notice ?? "");
+    else if (event === "replace" && payload.text !== undefined) handlers.onReplace(payload.text);
     else if (event === "done" && payload.limits) handlers.onLimits(payload.limits);
     else if (event === "confirm") handlers.onConfirm(JSON.parse(data) as PendingAction);
     else if (event === "error") {
