@@ -32,10 +32,23 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
     # basic limits until the edge layer exists
-    max_messages: int = 40
     max_message_chars: int = 4000
     # stops a tool loop that never ends
     max_agent_steps: int = 8
+
+    # the chat store and the limits around it
+    # the small database login that can reach only the conversation tables and a few session columns
+    chat_db_host: str = "127.0.0.1"
+    chat_db_port: int = 5433
+    chat_db_name: str = "bankapp"
+    chat_db_user: str = "chat_api"
+    chat_db_password: SecretStr = SecretStr("")
+    # how many requests one customer may make in a minute and it counts in this process only
+    chat_rate_per_minute: int = 10
+    # the history sent to the model is cut to about this many tokens and the count is an estimate
+    chat_history_token_budget: int = 6000
+    # one chat request must finish within this many seconds
+    chat_request_seconds: int = 90
 
     # where the tools come from
     # local runs the bank code inside this process and needs the bank logins
