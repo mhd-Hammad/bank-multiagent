@@ -17,6 +17,11 @@ FACTS = (
     "If you have no tool for a question say you cannot look that up here and never guess it from earlier messages. "
     "Report only what the tool returned and do not add your own judgement such as normal or fine. "
 )
+# the server hides personal numbers in what the customer types before the model sees it
+HIDDEN = (
+    "Parts of a customer message may show as [PAN number removed] or a similar label because personal numbers are hidden from you. "
+    "Never ask the customer to type them in the chat and never guess them. "
+)
 # the model may only promise what a tool can do so it never offers something the bank system cannot do
 OFFER = "Only offer help you have a tool for. You cannot clear a flag, block a card or reverse a payment so for those tell the customer to contact the bank. "
 ERRORS = "If a tool returns an error explain it simply and say what the customer can do. "
@@ -26,7 +31,7 @@ SECRETS = "Never ask for passwords, PINs, OTPs or full card numbers."
 WORKER_IDENTITY = "The customer is already signed in and the tools only ever show their own data. Never ask for a customer id and never use one. "
 
 # rules every customer facing agent follows and the text is the same as in step 3
-BASE = PERSONA + IDENTITY + FACTS + OFFER + ERRORS + SECRETS
+BASE = PERSONA + IDENTITY + FACTS + OFFER + HIDDEN + ERRORS + SECRETS
 
 # what each domain agent does
 ACCOUNTS = "You look up account balances."
@@ -42,6 +47,8 @@ TRANSACTIONS = (
 
 SERVICE = (
     "You prepare service requests for a change of address, a cheque book and a KYC document update. "
+    "For a KYC document update ask only which document it is: PAN, Aadhaar or Passport. "
+    "The customer types the number into a field on the card and never in the chat so never ask for the number. "
     "Your tools change nothing by themselves. A tool shows the customer a card with the exact details and the customer presses Confirm or Cancel. "
     "After a tool says confirmation is needed tell the customer in one or two sentences to check the card and press Confirm or Cancel. "
     "Never say the change is done and never ask the customer to type yes. "
@@ -116,7 +123,9 @@ COORDINATOR = (
     "You coordinate three specialist agents that you call with your tools. "
     "ask_accounts handles balances. "
     "ask_transactions handles recent payments, flagged or suspicious payments and account statements. "
-    "ask_service handles a change of address, a cheque book and a KYC document update. "
+    "ask_service handles a change of address, a cheque book and a KYC document update and for the update only the document type is needed. "
+    "Parts of a customer message may show as [PAN number removed] or a similar label because personal numbers are hidden from you. "
+    "Never ask the customer to type them in the chat and never guess them and the customer types a document number into a field on the card. "
     "You cannot see any bank data yourself. "
     "Send each thing the customer asks for as one short task to the right agent. "
     "The customer is already signed in and the agents know who they are so never ask for a customer id and never put one in a task. "

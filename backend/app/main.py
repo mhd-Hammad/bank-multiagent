@@ -27,10 +27,17 @@ from .chat_store import ChatLimit, ChatStore
 from .config import settings
 from .context import run_config
 from .limits import ConversationGuard, trim_history
+from .redaction import LABELS, redact
+from .safe_logging import install as hide_identifiers_in_logs
 from .signing import signing_key
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("bank_agent")
+# identifiers never reach the log files
+hide_identifiers_in_logs()
+
+# what the customer sees while the assistant is switched off
+OFF_MESSAGE = "The assistant is switched off for now. Please contact your branch."
 
 # stops the start right here with a clear message when the signing key has not been made yet
 signing_key()
@@ -90,7 +97,23 @@ def chunk_text(content) -> str:
 # says the server is up and which model it uses
 @app.get("/api/health")
 def health() -> dict:
-    return {"status": "ok", "model": settings.bedrock_model_id, "agent_mode": settings.agent_mode, "tools_mode": settings.tools_mode}
+    return {
+        "status": "ok",
+        "model": settings.bedrock_model_id,
+        "agent_mode": settings.agent_mode,
+        "tools_mode": settings.tools_mode,
+        "chat_enabled": not settings.chat_is_off(),
+    }
+
+
+# the sentence that tells the customer which of the typed values were removed and what to do instead
+def hidden_notice(kinds: list[str]) -> str:
+    names = [LABELS[kind] for kind in kinds]
+    listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    text = f"For your safety I removed your {listed} from the message. Please do not type ID, card or phone numbers in the chat."
+    if {"pan", "aadhaar", "passport"} & set(kinds):
+        text += " To update a document number, ask for the update and type the number in the field on the card."
+    return text
 
 
 # removes the conversations of sessions that have ended
@@ -107,6 +130,7 @@ def conversation(caller: Caller = SignedIn) -> dict:
         "messages": chats.messages_of_session(caller.session_id),
         "pending": chats.pending_for_session(caller.session_id),
         "limits": chats.usage(caller.session_id),
+        "chat_enabled": not settings.chat_is_off(),
     }
 
 
@@ -127,6 +151,9 @@ def reset_conversation(caller: Caller = SignedIn) -> dict:
 # takes the new message runs the agent on the saved history and streams the reply
 @app.post("/api/chat")
 def chat(req: ChatRequest, caller: Caller = SignedInLimited) -> StreamingResponse:
+    # the off switch is checked first and it works at once because it is a file
+    if settings.chat_is_off():
+        raise HTTPException(503, OFF_MESSAGE)
     purge()
     # a prepared change must be confirmed or cancelled or must run out of time before anything else is asked
     # this is checked here and not only in the page because anyone can call the api without the page
@@ -139,12 +166,16 @@ def chat(req: ChatRequest, caller: Caller = SignedInLimited) -> StreamingRespons
     # one conversation holds only so many customer messages and the next one needs a new conversation
     if chats.usage(caller.session_id)["messages"] >= settings.chat_max_messages:
         raise HTTPException(429, f"This conversation has reached its limit of {settings.chat_max_messages} messages. Please start a new conversation.")
+    # identifiers the customer typed are hidden before the model sees them and before anything is saved
+    message, hidden = redact(req.message)
+    if hidden:
+        log.info("hid %s in a typed message", hidden)
     # a second message while the first is still being answered would mix up the history
     if not guard.acquire(conversation_id):
         raise HTTPException(409, "Please wait for the last answer to finish.")
     try:
         # the saved history plus the new message cut to the token budget and the cut keeps the newest turns
-        kept = trim_history(chats.history(conversation_id) + [("user", req.message)], settings.chat_history_token_budget)
+        kept = trim_history(chats.history(conversation_id) + [("user", message)], settings.chat_history_token_budget)
         history = [HumanMessage(text) if role == "user" else AIMessage(text) for role, text in kept]
     except Exception:
         guard.release(conversation_id)
@@ -155,6 +186,9 @@ def chat(req: ChatRequest, caller: Caller = SignedInLimited) -> StreamingRespons
         started = time.monotonic()
         reply = ""
         try:
+            # the page shows the cleaned message in place of what was typed and says why
+            if hidden:
+                yield sse("input_cleaned", {"text": message, "notice": hidden_notice(hidden)})
             last_step = None
             # a step limit stops a tool loop that never ends
             # the customer id comes from the signed token and goes to the tools through the config and never through the chat text
@@ -179,10 +213,17 @@ def chat(req: ChatRequest, caller: Caller = SignedInLimited) -> StreamingRespons
                 last_step = step
                 reply += text
                 yield sse("delta", {"text": text})
+            # the whole reply is checked before it is saved and when it holds an identifier the page swaps the text at once
+            # the words already streamed may have been seen for a moment and that is why this is a second line of defence
+            cleaned_reply, leaked = redact(reply, strict=True)
+            if leaked:
+                log.warning("hid %s in a reply", leaked)
+                reply = cleaned_reply
+                yield sse("replace", {"text": reply})
             # the turn is saved only when it finished so a failed run leaves nothing half saved
             if reply.strip():
                 try:
-                    chats.add_turn(conversation_id, req.message, reply.strip())
+                    chats.add_turn(conversation_id, message, reply.strip())
                 except Exception:
                     log.exception("could not save the turn")
             # a write tool may have prepared a change and then the card goes to the customer as its own event

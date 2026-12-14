@@ -12,3 +12,4 @@ scripts/.mcp_servers.pids
 infra/mcp/*.env
 backend/keys/
 *.pem
+backend/chat_switched_off.flag

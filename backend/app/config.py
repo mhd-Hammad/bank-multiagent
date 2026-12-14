@@ -88,8 +88,15 @@ class Settings(BaseSettings):
     login_lock_minutes: int = 5
     # the refresh cookie must be secure on https and it is off here because local development is plain http
     refresh_cookie_secure: bool = False
+    # the off switch of the assistant is a file and the assistant is off while the file exists
+    # a file is used so it takes effect at once without a restart and anyone with access to the folder can create or delete it
+    chat_off_flag_file: Path = ROOT / "backend" / "chat_switched_off.flag"
     # the agent reads only backend/.env and never infra/.env where the bank passwords are
     model_config = SettingsConfigDict(env_file=ROOT / "backend" / ".env", extra="ignore")
+
+    # true while the off switch file exists
+    def chat_is_off(self) -> bool:
+        return self.chat_off_flag_file.exists()
 
 
 # created once here and imported everywhere else
