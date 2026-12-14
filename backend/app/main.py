@@ -1,24 +1,31 @@
 # this file is the web api
 # get /api/health checks the server is up
-# post /api/chat takes the chat and streams the reply back and only a signed in customer may call it
+# the confirm and cancel buttons live in actions.py
+# post /api/chat takes one new message and streams the reply back and only a signed in customer may call it
+# while a prepared change waits for a click the chat is closed with a 409 until the customer decides or the change expires
+# get /api/conversation gives the saved chat back after a page reload and post /api/conversation/reset starts it again
 # the login urls live in auth.py
-# flow is browser then check the token then agent then bedrock then stream back
+# the server keeps the history so the browser sends only the new message and cannot forge earlier turns
+# flow is browser then check the token and the limits then load the history then agent then bedrock then stream back then save
 
 import json
 import logging
+import time
 from collections.abc import Iterator
-from typing import Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator
 
+from .actions import router as actions_router
 from .agent import STREAM_NODES, graph
-from .auth import SignedIn, router as auth_router
+from .auth import Caller, SignedIn, SignedInLimited, router as auth_router
+from .chat_store import ChatStore
 from .config import settings
 from .context import run_config
+from .limits import ConversationGuard, trim_history
 from .signing import signing_key
 
 logging.basicConfig(level=logging.INFO)
@@ -26,6 +33,10 @@ log = logging.getLogger("bank_agent")
 
 # stops the start right here with a clear message when the signing key has not been made yet
 signing_key()
+
+chats = ChatStore()
+# one request at a time for each conversation and a lock this old is stale
+guard = ConversationGuard(settings.chat_request_seconds + 30)
 
 # the web app itself
 app = FastAPI(title="bank support agent")
@@ -38,42 +49,25 @@ app.add_middleware(
     allow_credentials=True,
 )
 app.include_router(auth_router)
+app.include_router(actions_router)
 
 
-# one message in the chat with a role and some text
-class ChatMessage(BaseModel):
-    role: Literal["user", "assistant"]
-    content: str
+# the body of a chat request and it holds only the new message
+# any other field such as a history is refused so a client cannot send or forge earlier turns
+class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str
 
     # trims the text and rejects empty or too long messages
-    @field_validator("content")
+    @field_validator("message")
     @classmethod
-    def check_content(cls, v: str) -> str:
+    def check_message(cls, v: str) -> str:
         v = v.strip()
         if not v:
-            raise ValueError("content must not be empty")
+            raise ValueError("message must not be empty")
         if len(v) > settings.max_message_chars:
-            raise ValueError("content too long")
-        return v
-
-
-# the body of a chat request holding the chat so far
-class ChatRequest(BaseModel):
-    # step 1 only and the browser sends the history
-    # step 7 moves history to the server
-    messages: list[ChatMessage]
-
-    # checks the chat is not too long starts and ends with the user and roles alternate
-    @field_validator("messages")
-    @classmethod
-    def check_history(cls, v: list[ChatMessage]) -> list[ChatMessage]:
-        if not v or len(v) > settings.max_messages:
-            raise ValueError("invalid number of messages")
-        if v[0].role != "user" or v[-1].role != "user":
-            raise ValueError("history must start and end with a user message")
-        for prev, cur in zip(v, v[1:]):
-            if prev.role == cur.role:
-                raise ValueError("roles must alternate")
+            raise ValueError("message too long")
         return v
 
 
@@ -98,24 +92,61 @@ def health() -> dict:
     return {"status": "ok", "model": settings.bedrock_model_id, "agent_mode": settings.agent_mode, "tools_mode": settings.tools_mode}
 
 
-# takes the chat runs the agent and streams the reply
+# removes the conversations of sessions that have ended
+def purge() -> None:
+    chats.purge(settings.session_idle_minutes, settings.session_max_hours)
+
+
+# the saved chat of this login session so the page can show it again after a reload
+# it also lists the prepared changes that still wait for a click so their cards come back too
+@app.get("/api/conversation")
+def conversation(caller: Caller = SignedIn) -> dict:
+    purge()
+    return {"messages": chats.messages_of_session(caller.session_id), "pending": chats.pending_for_session(caller.session_id)}
+
+
+# forgets the chat so the next message starts a new one
+@app.post("/api/conversation/reset")
+def reset_conversation(caller: Caller = SignedIn) -> dict:
+    chats.delete_for_session(caller.session_id)
+    return {"ok": True}
+
+
+# takes the new message runs the agent on the saved history and streams the reply
 @app.post("/api/chat")
-def chat(req: ChatRequest, customer_id: str = SignedIn) -> StreamingResponse:
-    # turn our messages into the type langgraph expects
-    history = [
-        HumanMessage(m.content) if m.role == "user" else AIMessage(m.content)
-        for m in req.messages
-    ]
+def chat(req: ChatRequest, caller: Caller = SignedInLimited) -> StreamingResponse:
+    purge()
+    # a prepared change must be confirmed or cancelled or must run out of time before anything else is asked
+    # this is checked here and not only in the page because anyone can call the api without the page
+    if chats.pending_for_session(caller.session_id):
+        raise HTTPException(409, "Please confirm or cancel the request above first.")
+    conversation_id = chats.open_conversation(caller.session_id)
+    # a second message while the first is still being answered would mix up the history
+    if not guard.acquire(conversation_id):
+        raise HTTPException(409, "Please wait for the last answer to finish.")
+    try:
+        # the saved history plus the new message cut to the token budget and the cut keeps the newest turns
+        kept = trim_history(chats.history(conversation_id) + [("user", req.message)], settings.chat_history_token_budget)
+        history = [HumanMessage(text) if role == "user" else AIMessage(text) for role, text in kept]
+    except Exception:
+        guard.release(conversation_id)
+        raise
 
     # yields the reply piece by piece as the model writes it
     def events() -> Iterator[str]:
+        started = time.monotonic()
+        reply = ""
         try:
             last_step = None
-            wrote = False
             # a step limit stops a tool loop that never ends
             # the customer id comes from the signed token and goes to the tools through the config and never through the chat text
-            config = run_config(customer_id, recursion_limit=settings.max_agent_steps * 2 + 3)
+            config = run_config(caller.cif, recursion_limit=settings.max_agent_steps * 2 + 3)
             for chunk, meta in graph.stream({"messages": history}, config=config, stream_mode="messages"):
+                # one request may not run longer than the limit and the check runs each time the model sends a piece
+                if time.monotonic() - started > settings.chat_request_seconds:
+                    log.warning("chat request stopped after %ss", settings.chat_request_seconds)
+                    yield sse("error", {"message": "That took too long. Please try again."})
+                    return
                 # only the words the model writes go to the customer and never the tool results
                 if not isinstance(chunk, AIMessageChunk) or meta.get("langgraph_node") not in STREAM_NODES:
                     continue
@@ -124,16 +155,29 @@ def chat(req: ChatRequest, customer_id: str = SignedIn) -> StreamingResponse:
                     continue
                 # a blank line between the text before a tool call and the text after it
                 step = meta.get("langgraph_step")
-                if wrote and last_step is not None and step != last_step:
+                if reply and last_step is not None and step != last_step:
+                    reply += "\n\n"
                     yield sse("delta", {"text": "\n\n"})
                 last_step = step
-                wrote = True
+                reply += text
                 yield sse("delta", {"text": text})
+            # the turn is saved only when it finished so a failed run leaves nothing half saved
+            if reply.strip():
+                try:
+                    chats.add_turn(conversation_id, req.message, reply.strip())
+                except Exception:
+                    log.exception("could not save the turn")
+            # a write tool may have prepared a change and then the card goes to the customer as its own event
+            # none waited before this run so every waiting card is new
+            for action in chats.pending_for_session(caller.session_id):
+                yield sse("confirm", action)
             yield sse("done", {})
         except Exception:
             # details stay in the server log
             log.exception("agent call failed")
             yield sse("error", {"message": "The assistant is unavailable right now."})
+        finally:
+            guard.release(conversation_id)
 
     return StreamingResponse(
         events(),
