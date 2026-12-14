@@ -20,8 +20,11 @@ from app import tokens
 from app.bank.fineract import FineractApi
 from app.bank.service import CIF_PATTERN, BankService
 from app.bank.store import AppStore
+from app.safe_logging import install as hide_identifiers_in_logs
 
 log = logging.getLogger("bank_mcp")
+# identifiers never reach the log files of a server either
+hide_identifiers_in_logs()
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV_DIR = ROOT / "infra" / "mcp"
