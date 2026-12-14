@@ -207,6 +207,27 @@ def main() -> int:
         root.execute("update chat_usage set day = day - 1 where customer_id = (select id from customer_profiles where cif = %s)", (CAP_DAY,))
         report(sixth_client.get("/api/conversation", headers=sixth_headers).json()["limits"]["conversations_today"] == 0, "the next day starts at zero")
 
+        print("--- the off switch")
+        # the assistant is off while this file exists and it takes effect at once with no restart
+        switch = ROOT / "backend" / "chat_switched_off.flag"
+        report(not switch.exists(), "the off switch file is not there at the start")
+        health_before = httpx.get(f"{API}/api/health", timeout=10).json()
+        report(health_before.get("chat_enabled") is True, "the assistant reports that it is on")
+        try:
+            switch.write_text("off")
+            off_client, off_headers = login(CAP_MESSAGES)
+            refused = off_client.post("/api/chat", json={"message": "hello"}, headers=off_headers)
+            report(refused.status_code == 503 and "switched off" in refused.text, f"a message while it is off -> {refused.status_code}")
+            report(off_client.get("/api/conversation", headers=off_headers).json().get("chat_enabled") is False, "the page is told it is off")
+            report(httpx.get(f"{API}/api/health", timeout=10).json().get("chat_enabled") is False, "the health check says it is off")
+            some_action = "00000000-0000-4000-8000-000000000001"
+            report(off_client.post(f"/api/actions/{some_action}/confirm", headers=off_headers).status_code == 503, "a confirm while it is off is refused -> 503")
+            report(off_client.post(f"/api/actions/{some_action}/cancel", headers=off_headers).status_code == 404, "a cancel still works while it is off")
+        finally:
+            switch.unlink(missing_ok=True)
+        again = off_client.post("/api/chat", json={"message": "   "}, headers=off_headers)
+        report(again.status_code == 422, f"after the file is removed the chat is on again -> {again.status_code}")
+
         # cleanup of this script's own rows and the audit log only allows this with the replica role which a superuser has
         tested = EVERY_TEST_CUSTOMER
         root.execute("delete from chat_usage where customer_id in (select id from customer_profiles where cif = any(%s))", (tested,))

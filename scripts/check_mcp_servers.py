@@ -154,6 +154,9 @@ def main() -> int:
             report(not with_id, f"no tool offers a customer id argument {with_id or ''}")
             with_flag = [t.name for t in tools if any(k.startswith("confirmed") for k in (getattr(t, "input_schema", None) or getattr(t, "inputSchema")).get("properties", {}))]
             report(not with_flag, f"no tool offers a confirmed flag the model could set {with_flag or ''}")
+            # only the hidden tool that the api calls after the click may take a document number
+            with_number = [t.name for t in tools if t.name != "execute_pending_action" and "document_number" in (getattr(t, "input_schema", None) or getattr(t, "inputSchema")).get("properties", {})]
+            report(not with_number, f"no tool the model can call takes a document number {with_number or ''}")
             text = "".join(getattr(c, "text", "") for c in result.content)
             data = json.loads(text)
             expected = data.get("error") == "invalid_address" if name == "service" else data.get("ok") is True

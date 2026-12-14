@@ -63,6 +63,7 @@ def main() -> int:
         return 1
 
     original = bank.get_address(OWNER)
+    original_pan = None
     with admin() as root:
         original_verified = root.execute("select address_verified_on from customer_profiles where cif = %s", (OWNER,)).fetchone()[0]
         profile_ids = {c: root.execute("select id from customer_profiles where cif = %s", (c,)).fetchone()[0] for c in (OWNER, STRANGER)}
@@ -186,16 +187,70 @@ def main() -> int:
         report(codes == [200, 409], f"one click wins and the other is refused -> {codes}")
         report(current_address() == "65 Race Road, Pune 411007", "the change ran exactly once")
 
-        print("--- a document number")
+        print("--- a document number typed in a masked field and never in the chat")
+        client_id = None
+        with admin() as root:
+            client_id = root.execute("select fineract_client_id from customer_profiles where cif = %s", (OWNER,)).fetchone()[0]
+        on_file = [i for i in bank.fineract.identifiers(client_id) if i["documentType"]["name"] == "PAN"]
+        original_pan = on_file[0]["documentKey"] if on_file else None
         pan = f"QWERT{random.randint(1000, 9999)}Z"
-        a7 = propose({"document_type": "PAN", "document_number": pan}, "update_kyc_document")["action_id"]
-        row = action(a7)
-        report(row["summary"] == {"document_type": "PAN", "number_ending": pan[-4:]}, "the card shows only the last four characters")
-        report(row["details"].get("number") == pan, "the full number is kept only until the action ends")
-        kyc_cancel = client.post(f"/api/actions/{a7}/cancel", headers=headers).json()
-        report(action(a7)["details"] == {}, "and it is wiped after cancel")
-        report(f"PAN update (number ending {pan[-4:]}) was cancelled" in kyc_cancel.get("message", "") and pan not in kyc_cancel.get("message", ""), "the cancel sentence shows the last four only")
 
+        # the model's tool takes the type only and has no argument for a number
+        tools, _ = __import__("asyncio").run(k.session("service", k.good("service", OWNER)))
+        kyc_tool = next(t for t in tools if t.name == "update_kyc_document")
+        schema = getattr(kyc_tool, "input_schema", None) or getattr(kyc_tool, "inputSchema")
+        report(set(schema.get("properties", {})) == {"document_type"}, "the tool the model gets takes only the document type")
+
+        a7 = propose({"document_type": "PAN"}, "update_kyc_document")["action_id"]
+        row = action(a7)
+        report(row["summary"] == {"document_type": "PAN"} and row["details"] == {"document_type": "PAN"}, "the card and the saved action hold the type and no number")
+        confirm = f"/api/actions/{a7}/confirm"
+        report(client.post(confirm, headers=headers).status_code == 422, "confirm without a number -> 422")
+        report(client.post(confirm, json={"document_number": "ab"}, headers=headers).status_code == 422, "a number with the wrong characters or length -> 422")
+        wrong_shape = client.post(confirm, json={"document_number": "12345678"}, headers=headers)
+        report(wrong_shape.status_code == 422 and "valid PAN" in wrong_shape.text, f"a number that is not shaped like a PAN -> 422 {wrong_shape.json().get('detail', '')[:40]!r}")
+        report(action(a7)["status"] == "pending", "after those mistakes the card still waits so the customer can type it again")
+        good = client.post(confirm, json={"document_number": pan}, headers=headers)
+        report(good.status_code == 200 and good.json().get("status") == "done", f"the right number runs the update -> {good.status_code}")
+        report(pan not in good.text and pan[-4:] in good.text, "the answer shows only the last four characters")
+        saved_key = [i for i in bank.fineract.identifiers(client_id) if i["documentType"]["name"] == "PAN"][0]["documentKey"]
+        report(saved_key == pan, "the number reached the bank")
+        finished = action(a7)
+        report(finished["status"] == "done" and finished["details"] == {} and pan not in json.dumps(finished["result"]), "the action is done and holds no number")
+        with admin() as root:
+            where_found = []
+            for table, column in (("messages", "content"), ("audit_log", "details::text"), ("service_requests", "payload::text"), ("pending_actions", "summary::text || details::text || coalesce(result::text, '')")):
+                if root.execute(f"select count(*) from {table} where {column} like %s", (f"%{pan}%",)).fetchone()[0]:
+                    where_found.append(table)
+        report(not where_found, f"the full number is in none of the tables {where_found or ''}")
+
+        b7 = propose({"document_type": "Aadhaar"}, "update_kyc_document")["action_id"]
+        kyc_cancel = client.post(f"/api/actions/{b7}/cancel", headers=headers).json()
+        report(kyc_cancel.get("message") == "Aadhaar update was cancelled. Nothing was changed and the number on file stays.", "cancel names the document and changes nothing")
+
+        print("--- a number typed into the chat is hidden")
+        typed = f"Please update my PAN to {pan}"
+        started_typed = time.time()
+        stream_events = []
+        with client.stream("POST", "/api/chat", json={"message": typed}, headers=headers) as s:
+            event = ""
+            for line in s.iter_lines():
+                if line.startswith("event:"):
+                    event = line[6:].strip()
+                elif line.startswith("data:"):
+                    stream_events.append((event, json.loads(line[5:])))
+        cleaned = [d for e, d in stream_events if e == "input_cleaned"]
+        report(len(cleaned) == 1 and pan not in json.dumps(cleaned[0]) and "[PAN number removed]" in cleaned[0]["text"], "the page is told the cleaned text and a notice")
+        reply_text = "".join(d.get("text", "") for e, d in stream_events if e == "delta")
+        report(pan not in reply_text, "the reply does not repeat the number")
+        with admin() as root:
+            stored = root.execute("select count(*) from messages where content like %s", (f"%{pan}%",)).fetchone()[0]
+            hidden_stored = root.execute("select count(*) from messages where content like '%[PAN number removed]%'").fetchone()[0]
+        report(stored == 0 and hidden_stored >= 1, "the saved chat holds the label and never the number")
+        cards_now = client.get("/api/conversation", headers=headers).json()["pending"]
+        report(all(pan not in json.dumps(card) for card in cards_now), "no card holds the number")
+        for card in cards_now:
+            client.post(f"/api/actions/{card['id']}/cancel", headers=headers)
         print("--- a cheque book order stops when the address changed after the card")
         order = propose({"leaves": 10}, "request_cheque_book")
         a8 = order.get("action_id")
@@ -273,6 +328,12 @@ def main() -> int:
             bank.change_address(OWNER, original.line, original.city, original.postcode)
         except Exception as error:
             print("could not put the address back:", error)
+        # the document number of the test customer goes back to the one it had
+        if original_pan:
+            try:
+                bank.update_kyc(OWNER, "PAN", original_pan)
+            except Exception as error:
+                print("could not put the PAN back:", error)
         with admin() as root:
             root.execute("update customer_profiles set address_verified_on = %s where cif = %s", (original_verified, OWNER))
             ids = list(profile_ids.values())
