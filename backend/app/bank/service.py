@@ -224,12 +224,15 @@ class BankService:
         if not duplicate:
             type_id = self.fineract.code_values("Customer Identifier")[document_type]
             existing = [i for i in self.fineract.identifiers(profile.fineract_client_id) if i["documentType"]["name"] == document_type]
-            body = {"documentTypeId": type_id, "documentKey": number, "status": "Active"}
             try:
                 if existing:
-                    self.fineract.put(f"/clients/{profile.fineract_client_id}/identifiers/{existing[0]['id']}", body)
+                    # fineract answers a server error when an update also carries the type or the status so only the new number is sent
+                    self.fineract.put(f"/clients/{profile.fineract_client_id}/identifiers/{existing[0]['id']}", {"documentKey": number})
                 else:
-                    self.fineract.post(f"/clients/{profile.fineract_client_id}/identifiers", body)
+                    self.fineract.post(
+                        f"/clients/{profile.fineract_client_id}/identifiers",
+                        {"documentTypeId": type_id, "documentKey": number, "status": "Active", "description": document_type},
+                    )
             except BankError:
                 self.store.set_request_status(request_id, "rejected")
                 raise
@@ -302,26 +305,32 @@ class BankService:
             },
         )
 
-    def propose_kyc(self, cif: str, document_type: str, document_number: str) -> Proposal:
+    # only the type of document is asked here
+    # the customer types the number into a masked field on the card so it never goes through the model or the saved chat
+    def propose_kyc(self, cif: str, document_type: str) -> Proposal:
         profile = self._profile(cif)
-        document_type, number = self._check_kyc(profile, document_type, document_number)
-        # the full number stays in the details only until the action ends and the card shows the last four
-        return self._propose(
-            profile,
-            "kyc_update",
-            {"document_type": document_type, "number": number},
-            {"document_type": document_type, "number_ending": number[-4:]},
-        )
+        document_type = (document_type or "").strip()
+        if document_type not in KYC_PATTERNS:
+            raise BankError("invalid_document", "Supported documents are PAN, Aadhaar and Passport.")
+        return self._propose(profile, "kyc_update", {"document_type": document_type}, {"document_type": document_type})
 
     # runs a prepared change after the customer pressed confirm
     # only the owner can run it and only once and only before it runs out of time
-    def execute_pending(self, cif: str, action_id: str) -> RequestReceipt:
+    # a document number comes only here with the click and it is never saved in our tables
+    def execute_pending(self, cif: str, action_id: str, document_number: str | None = None) -> RequestReceipt:
         profile = self._profile(cif)
         try:
             action_id = str(uuid.UUID(str(action_id)))
         except ValueError:
             raise BankError("action_not_found", "There is no such request.")
         self.store.expire_pending()
+        # a document number is checked before the action is taken so a wrong one leaves the action waiting for a second try
+        number = None
+        waiting = self.store.peek_pending(profile.id, action_id)
+        if waiting and waiting["kind"] == "kyc_update":
+            if not (document_number or "").strip():
+                raise BankError("number_needed", "Enter the document number on the card first.")
+            _, number = self._check_kyc(profile, waiting["details"]["document_type"], document_number)
         claimed = self.store.claim_pending(profile.id, action_id)
         if claimed is None:
             state = self.store.pending_status(profile.id, action_id)
@@ -341,7 +350,7 @@ class BankService:
                     raise BankError("changed", "The address on file changed after you reviewed the request. Nothing was ordered. Please ask again.")
                 receipt = self.request_cheque_book(cif, details["leaves"], details["account_tail"])
             else:
-                receipt = self.update_kyc(cif, details["document_type"], details["number"])
+                receipt = self.update_kyc(cif, details["document_type"], number)
         except BankError as error:
             self.store.finish_pending(action_id, False, {"error": error.code, "message": error.message})
             raise

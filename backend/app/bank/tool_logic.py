@@ -83,10 +83,10 @@ def request_cheque_book(bank: BankClient, customer_id: str, leaves: int, account
     return proposed(lambda: bank.propose_cheque_book(customer_id, leaves, account_ending))
 
 
-def update_kyc_document(bank: BankClient, customer_id: str, document_type: str, document_number: str) -> str:
-    return proposed(lambda: bank.propose_kyc(customer_id, document_type, document_number))
+def update_kyc_document(bank: BankClient, customer_id: str, document_type: str) -> str:
+    return proposed(lambda: bank.propose_kyc(customer_id, document_type))
 
 
 # runs a prepared change after the customer pressed confirm and the model never gets this
-def execute_pending(bank: BankClient, customer_id: str, action_id: str) -> str:
-    return respond(lambda: bank.execute_pending(customer_id, action_id))
+def execute_pending(bank: BankClient, customer_id: str, action_id: str, document_number: str | None = None) -> str:
+    return respond(lambda: bank.execute_pending(customer_id, action_id, document_number))

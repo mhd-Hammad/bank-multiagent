@@ -163,6 +163,16 @@ class AppStore:
             conn.execute("update pending_actions set status = 'expired', details = '{}'::jsonb where status = 'pending' and expires_at <= now()")
             conn.commit()
 
+    # looks at an action that still waits without taking it
+    # it is used to check a typed value first so a wrong value leaves the action waiting and the customer can try again
+    def peek_pending(self, profile_id: int, action_id: str) -> dict | None:
+        with self._connection() as conn:
+            return conn.execute(
+                """select kind, details from pending_actions
+                   where id = %s and customer_id = %s and status = 'pending' and expires_at > now()""",
+                (action_id, profile_id),
+            ).fetchone()
+
     # takes an action for running and only one caller can ever get it
     # it must belong to this customer and still be waiting and not out of time
     def claim_pending(self, profile_id: int, action_id: str) -> dict | None:

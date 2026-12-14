@@ -148,7 +148,8 @@ def build_coordinated_graph():
             "service",
             workers["service"],
             "Ask the service agent to prepare a change of address, a cheque book order or a KYC document update for the customer to confirm. "
-            "The task must include the details. The customer confirms with a button on a card so never say in a task that the customer confirmed.",
+            "The task must include the details and for a KYC update the only detail is the document type. "
+            "The customer confirms with a button on a card so never say in a task that the customer confirmed.",
         ),
     ]
     builder = StateGraph(AgentState)

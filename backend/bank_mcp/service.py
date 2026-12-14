@@ -24,19 +24,19 @@ def request_cheque_book(leaves: int = 25, account_ending: str | None = None) -> 
 
 
 @server.tool(description=DESCRIPTIONS["update_kyc_document"])
-def update_kyc_document(document_type: str, document_number: str) -> str:
-    return logic.update_kyc_document(bank, customer_id(), document_type, document_number)
+def update_kyc_document(document_type: str) -> str:
+    return logic.update_kyc_document(bank, customer_id(), document_type)
 
 
 
 
 
 @server.tool(description=DESCRIPTIONS["execute_pending_action"])
-def execute_pending_action(action_id: str) -> str:
+def execute_pending_action(action_id: str, document_number: str | None = None) -> str:
     # the model has no such tool and its tokens carry no confirm scope so this refusal is the second lock
     if not has_scope("confirm"):
         return json.dumps({"ok": False, "error": "not_allowed", "message": "Only a customer pressing confirm can run this."})
-    return logic.execute_pending(bank, customer_id(), action_id)
+    return logic.execute_pending(bank, customer_id(), action_id, document_number)
 
 
 if __name__ == "__main__":

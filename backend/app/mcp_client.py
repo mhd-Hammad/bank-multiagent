@@ -103,5 +103,9 @@ def mcp_toolset() -> dict[str, list]:
 
 # runs a prepared change on the service server after the customer pressed confirm
 # only the api calls this and the token it signs here is the only one in the system with the confirm scope
-def execute_pending(customer_id: str, action_id: str) -> str:
-    return call_tool("service", "execute_pending_action", {"action_id": action_id}, customer_id, scope="confirm")
+def execute_pending(customer_id: str, action_id: str, document_number: str | None = None) -> str:
+    arguments = {"action_id": action_id}
+    # a document number is sent only for a kyc update and only with the click
+    if document_number:
+        arguments["document_number"] = document_number
+    return call_tool("service", "execute_pending_action", arguments, customer_id, scope="confirm")

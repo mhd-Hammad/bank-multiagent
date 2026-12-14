@@ -51,8 +51,8 @@ def local_toolset() -> dict[str, list]:
         return logic.request_cheque_book(bank, customer_of(config), leaves, account_ending)
 
     @tool(description=DESCRIPTIONS["update_kyc_document"])
-    def update_kyc_document(config: RunnableConfig, document_type: str, document_number: str) -> str:
-        return logic.update_kyc_document(bank, customer_of(config), document_type, document_number)
+    def update_kyc_document(config: RunnableConfig, document_type: str) -> str:
+        return logic.update_kyc_document(bank, customer_of(config), document_type)
 
     return {
         "accounts": [get_balance],

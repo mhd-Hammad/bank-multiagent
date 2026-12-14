@@ -27,8 +27,9 @@ DESCRIPTIONS = {
         "account_ending is the last four digits and is only needed when the customer has several accounts."
     ),
     "update_kyc_document": (
-        "Prepare an update of a KYC document number. document_type is PAN, Aadhaar or Passport. "
-        "This changes nothing by itself. It shows the customer a card with the document type and the last four characters and they press Confirm or Cancel."
+        "Prepare an update of a KYC document. document_type is PAN, Aadhaar or Passport. "
+        "Only the type is needed. The customer types the number into a masked field on the card, so never ask for the number in the chat and never pass one. "
+        "This changes nothing by itself. The customer presses Confirm or Cancel on the card."
     ),
     "execute_pending_action": (
         "Runs a change that the customer confirmed with a button. This is not a tool for the model and a server refuses it unless the call is signed by the api after the customer pressed Confirm."
