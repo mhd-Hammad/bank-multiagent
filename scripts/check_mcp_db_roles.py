@@ -1,6 +1,7 @@
 # checks that each database login of the system can do its own job and is refused everything else
-# that is the three mcp logins and the auth_api login of the web api
-# no mcp login may touch the login tables and the auth_api login may touch only them
+# that is the three mcp logins and the auth_api and chat_api logins of the web api
+# no mcp login may touch the login tables or the conversation tables
+# the auth_api login may touch only the login tables and the chat_api login only the conversation tables
 # every test write is rolled back so nothing changes
 # one throwaway request row is made by the admin so the tests have something to point at and it is removed at the end
 # run it after mcp_setup.py and again after any change to the grants
@@ -34,6 +35,22 @@ SELECT_SEGMENT = "select segment from customer_profiles limit 1"
 UPDATE_LOGIN_FAILS = "update customer_logins set failed_attempts = 0 where customer_id = (select min(customer_id) from customer_logins)"
 INSERT_SESSION = "insert into sessions (customer_id, refresh_hash) select id, 'role-check' from customer_profiles limit 1"
 UPDATE_SESSION = "update sessions set revoked_at = now() where id = (select id from sessions limit 1)"
+SELECT_CONV = "select id from conversations limit 1"
+INSERT_CONV = "insert into conversations (session_id, customer_id) select id, customer_id from sessions limit 1 on conflict (session_id) do nothing"
+INSERT_MESSAGE = "insert into messages (conversation_id, role, content) select id, 'user', 'x' from conversations limit 1"
+UPDATE_MESSAGE = "update messages set content = 'x' where id = (select min(id) from messages)"
+DELETE_MESSAGES = "delete from messages"
+DELETE_CONV = "delete from conversations"
+SELECT_PENDING = "select id, kind, summary, status, expires_at from pending_actions limit 1"
+SELECT_PENDING_DETAILS = "select details from pending_actions limit 1"
+INSERT_PENDING = "insert into pending_actions (customer_id, kind, details, summary, expires_at) select id, 'kyc_update', '{}'::jsonb, '{}'::jsonb, now() from customer_profiles limit 1"
+UPDATE_PENDING_STATE = "update pending_actions set status = 'cancelled', decided_at = now(), details = '{}'::jsonb where id = (select id from pending_actions limit 1)"
+UPDATE_PENDING_RESULT = "update pending_actions set result = '{}'::jsonb where id = (select id from pending_actions limit 1)"
+UPDATE_PENDING_KIND = "update pending_actions set kind = 'cheque_book' where id = (select id from pending_actions limit 1)"
+UPDATE_PENDING_EXPIRY = "update pending_actions set expires_at = now() + interval '1 day' where id = (select id from pending_actions limit 1)"
+DELETE_PENDING = "delete from pending_actions"
+SELECT_REFRESH_HASH = "select refresh_hash from sessions limit 1"
+SELECT_SESSION_COLS = "select id, customer_id, started_at, last_activity_at, revoked_at from sessions limit 1"
 UPDATE_PASSWORD_HASH_OF_PROFILE = "update customer_profiles set status = 'active' where id = (select min(id) from customer_profiles)"
 
 # each login with the statements to try and whether each should work
@@ -42,19 +59,24 @@ EXPECTED = {
         (SELECT_PROFILES, True),
         (SELECT_FLAGS, False), (SELECT_CHEQUE, False), (SELECT_AUDIT, False),
         (INSERT_REQUEST, False), (INSERT_AUDIT, False), (UPDATE_VERIFIED, False), (DELETE_REQUESTS, False),
-        (SELECT_LOGINS, False), (SELECT_SESSIONS, False), (INSERT_SESSION, False),
+        (SELECT_LOGINS, False), (SELECT_SESSIONS, False), (INSERT_SESSION, False), (SELECT_CONV, False), (INSERT_MESSAGE, False),
+        (SELECT_PENDING, False), (INSERT_PENDING, False),
     ],
     "transactions": [
         (SELECT_PROFILES, True), (SELECT_FLAGS, True), (INSERT_REQUEST, True), (INSERT_STATEMENT, True), (INSERT_AUDIT, True),
         (SELECT_CHEQUE, False), (INSERT_CHEQUE, False), (UPDATE_VERIFIED, False), (UPDATE_SEGMENT, False),
         (UPDATE_STATUS, False), (SELECT_AUDIT, False), (DELETE_REQUESTS, False),
-        (SELECT_LOGINS, False), (SELECT_SESSIONS, False), (INSERT_SESSION, False),
+        (SELECT_LOGINS, False), (SELECT_SESSIONS, False), (INSERT_SESSION, False), (SELECT_CONV, False), (INSERT_MESSAGE, False),
+        (SELECT_PENDING, False), (INSERT_PENDING, False),
     ],
     "service": [
         (SELECT_PROFILES, True), (INSERT_REQUEST, True), (INSERT_CHEQUE, True), (INSERT_AUDIT, True),
         (UPDATE_VERIFIED, True), (UPDATE_STATUS, True), (SELECT_CHEQUE, True),
         (SELECT_FLAGS, False), (UPDATE_SEGMENT, False), (INSERT_STATEMENT, False), (SELECT_AUDIT, False), (DELETE_REQUESTS, False),
-        (SELECT_LOGINS, False), (SELECT_SESSIONS, False), (INSERT_SESSION, False),
+        (SELECT_LOGINS, False), (SELECT_SESSIONS, False), (INSERT_SESSION, False), (SELECT_CONV, False), (INSERT_MESSAGE, False),
+        # it makes a proposal and runs it later and moves it through its states but cannot change what the proposal says or when it ends
+        (SELECT_PENDING, True), (SELECT_PENDING_DETAILS, True), (INSERT_PENDING, True), (UPDATE_PENDING_STATE, True), (UPDATE_PENDING_RESULT, True),
+        (UPDATE_PENDING_KIND, False), (UPDATE_PENDING_EXPIRY, False), (DELETE_PENDING, False),
     ],
     # the login of the web api reaches only the login tables and the three profile columns it needs
     "auth_api": [
@@ -62,7 +84,19 @@ EXPECTED = {
         (INSERT_SESSION, True), (UPDATE_SESSION, True), (SELECT_SESSIONS, True), (INSERT_AUDIT, True),
         (SELECT_SEGMENT, False), (UPDATE_SEGMENT, False), (SELECT_FLAGS, False), (SELECT_CHEQUE, False),
         (SELECT_AUDIT, False), (INSERT_REQUEST, False), (DELETE_REQUESTS, False), (UPDATE_VERIFIED, False),
-        (UPDATE_PASSWORD_HASH_OF_PROFILE, False),
+        (UPDATE_PASSWORD_HASH_OF_PROFILE, False), (SELECT_CONV, False), (INSERT_MESSAGE, False),
+        (SELECT_PENDING, False), (INSERT_PENDING, False),
+    ],
+    # the login of the chat store reaches only the conversation tables and five session columns
+    "chat_api": [
+        (SELECT_CONV, True), (INSERT_CONV, True), (INSERT_MESSAGE, True), (DELETE_CONV, True), (SELECT_SESSION_COLS, True),
+        (UPDATE_MESSAGE, False), (DELETE_MESSAGES, False), (SELECT_REFRESH_HASH, False), (UPDATE_SESSION, False),
+        (SELECT_LOGINS, False), (SELECT_PROFILE_ID_CIF_STATUS, False), (SELECT_AUDIT, False),
+        (INSERT_REQUEST, False), (SELECT_FLAGS, False),
+        # it may read the card text and cancel and record that and it can never read the exact details or make or run a change
+        (SELECT_PENDING, True), (UPDATE_PENDING_STATE, True), (INSERT_AUDIT, True),
+        (SELECT_PENDING_DETAILS, False), (INSERT_PENDING, False), (UPDATE_PENDING_RESULT, False), (UPDATE_PENDING_KIND, False),
+        (UPDATE_PENDING_EXPIRY, False), (DELETE_PENDING, False),
     ],
 }
 
@@ -94,6 +128,8 @@ def main() -> int:
             # the mcp logins come from their own files and the auth_api login from the agent file
             if name == "auth_api":
                 user, password = "auth_api", read_env(AGENT_ENV_FILE)["AUTH_DB_PASSWORD"]
+            elif name == "chat_api":
+                user, password = "chat_api", read_env(AGENT_ENV_FILE)["CHAT_DB_PASSWORD"]
             else:
                 user, password = f"mcp_{name}", read_env(server_env_path(name))["MCP_DB_PASSWORD"]
             conn = psycopg.connect(host=HOST, port=PORT, dbname=DB, user=user, password=password, autocommit=False)

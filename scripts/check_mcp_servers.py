@@ -4,7 +4,7 @@
 # a login token made for the api must not work on a server either
 # a customer token must return only that customer's data and an account of another customer must not be reachable
 # no tool may offer a customer id argument because the id comes from the token
-# nothing here changes data because the only write tool called is asked to confirm first
+# nothing here changes data because every call either fails before it prepares anything or only reads
 # start the servers first with run_mcp_servers.py and run auth_setup.py before that
 
 import asyncio
@@ -30,19 +30,20 @@ PORTS = {n: int(read_env(server_env_path(n))["MCP_PORT"]) for n in ("accounts", 
 TOOLS = {
     "accounts": {"get_balance"},
     "transactions": {"get_transactions", "request_statement"},
-    "service": {"change_address", "request_cheque_book", "update_kyc_document"},
+    "service": {"change_address", "request_cheque_book", "update_kyc_document", "execute_pending_action"},
 }
-# one safe call per server that returns data and writes nothing
+# one safe call per server that returns data or an error and writes nothing
+# the service call has a bad postcode so it fails before anything is prepared
 SAFE_CALL = {
     "accounts": ("get_balance", {}),
     "transactions": ("get_transactions", {"limit": 1}),
-    "service": ("update_kyc_document", {"document_type": "PAN", "document_number": "ABCDE1234F", "confirmed": False}),
+    "service": ("change_address", {"address_line": "12 Test Street", "city": "Kochi", "postcode": "12"}),
 }
 # one call per server that needs a real customer and writes nothing
 NEEDS_CUSTOMER = {
     "accounts": ("get_balance", {}),
     "transactions": ("get_transactions", {"limit": 1}),
-    "service": ("request_cheque_book", {"leaves": 25, "confirmed_address": False}),
+    "service": ("change_address", {"address_line": "12 Test Street", "city": "Kochi", "postcode": "682001"}),
 }
 PRIVATE = tokens.load_private_key(ROOT / "backend" / "keys" / "jwt_private.pem")
 PUBLIC_PEM = (ROOT / "infra" / "mcp" / "jwt_public.pem").read_bytes()
@@ -151,9 +152,11 @@ def main() -> int:
             report(names == TOOLS[name], f"good token lists exactly {sorted(names)}")
             with_id = [t.name for t in tools if "customer_id" in (getattr(t, "input_schema", None) or getattr(t, "inputSchema")).get("properties", {})]
             report(not with_id, f"no tool offers a customer id argument {with_id or ''}")
+            with_flag = [t.name for t in tools if any(k.startswith("confirmed") for k in (getattr(t, "input_schema", None) or getattr(t, "inputSchema")).get("properties", {}))]
+            report(not with_flag, f"no tool offers a confirmed flag the model could set {with_flag or ''}")
             text = "".join(getattr(c, "text", "") for c in result.content)
             data = json.loads(text)
-            expected = data.get("error") == "needs_confirmation" if name == "service" else data.get("ok") is True
+            expected = data.get("error") == "invalid_address" if name == "service" else data.get("ok") is True
             report(expected, f"customer token safe call {SAFE_CALL[name][0]} -> {text[:80]}")
 
             tool, args = NEEDS_CUSTOMER[name]
@@ -163,6 +166,10 @@ def main() -> int:
 
             blocked = run_tool(name, "CIF100020", tool, args)
             report(blocked.get("error") == "customer_blocked", f"blocked customer is refused -> {blocked.get('error')}")
+            if name == "service":
+                # the one tool that runs a change refuses a normal customer token because it has no confirm scope
+                ran = run_tool(name, "CIF100001", "execute_pending_action", {"action_id": "00000000-0000-0000-0000-000000000000"})
+                report(ran.get("error") == "not_allowed", f"execute_pending_action with an ordinary customer token -> {ran.get('error')}")
         except Exception as error:
             report(False, f"good token failed: {type(error).__name__}: {str(error)[:140]}")
 
@@ -179,7 +186,7 @@ def main() -> int:
         else:
             asked = run_tool("transactions", "CIF100001", "get_transactions", {"limit": 1, "account_ending": tail_theirs})
             report(asked.get("ok") is False and asked.get("error") == "account_not_found", f"customer 1 asking for the account of customer 2 -> {asked.get('error')}")
-            asked = run_tool("service", "CIF100001", "request_cheque_book", {"leaves": 25, "account_ending": tail_theirs, "confirmed_address": True})
+            asked = run_tool("service", "CIF100001", "request_cheque_book", {"leaves": 25, "account_ending": tail_theirs})
             report(asked.get("ok") is False and asked.get("error") == "account_not_found", f"customer 1 ordering a cheque book on the account of customer 2 -> {asked.get('error')}")
     except Exception as error:
         report(False, f"ownership test failed: {type(error).__name__}: {str(error)[:140]}")
