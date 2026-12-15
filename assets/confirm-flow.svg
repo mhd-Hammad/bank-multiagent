@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 440" width="1000" height="440" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker>
+  </defs>
+  <rect width="1000" height="440" fill="#ffffff"/>
+
+  <!-- stage boxes -->
+  <g stroke="#94a3b8" stroke-width="1" fill="#f8fafc">
+    <rect x="4" y="14" width="168" height="210" rx="8"/>
+    <rect x="210" y="14" width="168" height="210" rx="8"/>
+    <rect x="416" y="14" width="168" height="210" rx="8"/>
+    <rect x="622" y="14" width="168" height="210" rx="8"/>
+    <rect x="828" y="14" width="168" height="210" rx="8"/>
+  </g>
+
+  <!-- token strips at the bottom of each box -->
+  <rect x="10" y="190" width="156" height="28" rx="6" fill="#e0f2fe" stroke="#0369a1"/>
+  <rect x="216" y="190" width="156" height="28" rx="6" fill="#e0f2fe" stroke="#0369a1"/>
+  <rect x="422" y="190" width="156" height="28" rx="6" fill="#ffedd5" stroke="#c2410c"/>
+  <rect x="628" y="190" width="156" height="28" rx="6" fill="#e0f2fe" stroke="#0369a1"/>
+  <rect x="834" y="190" width="156" height="28" rx="6" fill="#fee2e2" stroke="#b91c1c"/>
+  <g text-anchor="middle" font-weight="600" font-size="11">
+    <text x="88" y="208" fill="#0369a1">gets a login token</text>
+    <text x="294" y="208" fill="#0369a1">uses the login token</text>
+    <text x="500" y="208" fill="#c2410c">uses a server token</text>
+    <text x="706" y="208" fill="#0369a1">uses the login token</text>
+    <text x="912" y="208" fill="#b91c1c">uses a confirm token</text>
+  </g>
+
+  <!-- arrows between stages -->
+  <g stroke="#475569" stroke-width="1.8" fill="none" marker-end="url(#a)">
+    <line x1="175" y1="105" x2="207" y2="105"/>
+    <line x1="381" y1="105" x2="413" y2="105"/>
+    <line x1="587" y1="105" x2="619" y2="105"/>
+    <line x1="793" y1="105" x2="825" y2="105"/>
+  </g>
+
+  <!-- numbers and titles -->
+  <g fill="#0f172a">
+    <circle cx="26" cy="38" r="12"/>
+    <circle cx="232" cy="38" r="12"/>
+    <circle cx="438" cy="38" r="12"/>
+    <circle cx="644" cy="38" r="12"/>
+    <circle cx="850" cy="38" r="12"/>
+  </g>
+  <g fill="#ffffff" font-weight="700" font-size="12" text-anchor="middle">
+    <text x="26" y="42.5">1</text>
+    <text x="232" y="42.5">2</text>
+    <text x="438" y="42.5">3</text>
+    <text x="644" y="42.5">4</text>
+    <text x="850" y="42.5">5</text>
+  </g>
+  <g fill="#0f172a" font-weight="700" font-size="13.5">
+    <text x="46" y="43">Sign in</text>
+    <text x="252" y="43">Ask</text>
+    <text x="458" y="43">Prepare</text>
+    <text x="664" y="43">Confirm</text>
+    <text x="870" y="43">Run</text>
+  </g>
+  <g fill="#64748b" font-size="10.5">
+    <text x="14" y="64">browser to API, once</text>
+    <text x="220" y="64">browser to API to agents</text>
+    <text x="426" y="64">agents to service server</text>
+    <text x="632" y="64">browser to API</text>
+    <text x="838" y="64">API to service server</text>
+  </g>
+
+  <!-- stage text -->
+  <g fill="#1e293b" font-size="11">
+    <text x="14" y="86">customer id + password</text>
+    <text x="14" y="101">argon2id check</text>
+    <text x="14" y="116">session made, refresh</text>
+    <text x="14" y="131">token stored as a hash</text>
+    <text x="14" y="146">refresh cookie: HttpOnly,</text>
+    <text x="14" y="161">SameSite strict</text>
+
+    <text x="220" y="86">verify token and session</text>
+    <text x="220" y="101">rate limit</text>
+    <text x="220" y="116">hide personal numbers</text>
+    <text x="220" y="131">guardrails: rules, Lakera</text>
+    <text x="220" y="146">customer id goes in the</text>
+    <text x="220" y="161">run config, not the prompt</text>
+
+    <text x="426" y="86">LLM picks a write tool</text>
+    <text x="426" y="101">server checks signature,</text>
+    <text x="426" y="116">audience, expiry (60 s)</text>
+    <text x="426" y="131">customer read from token</text>
+    <text x="426" y="146">saves a pending action,</text>
+    <text x="426" y="161">5 min, nothing changes</text>
+
+    <text x="632" y="86">customer sees the card</text>
+    <text x="632" y="101">and presses Confirm</text>
+    <text x="632" y="116">action found only via the</text>
+    <text x="632" y="131">session's own customer</text>
+    <text x="632" y="146">must still be pending</text>
+    <text x="632" y="161">KYC number checked</text>
+
+    <text x="838" y="86">new token, scope confirm</text>
+    <text x="838" y="101">hidden tool, scope checked</text>
+    <text x="838" y="116">claimed once, then runs</text>
+    <text x="838" y="131">cheque book: address must</text>
+    <text x="838" y="146">still match, audit line</text>
+    <text x="838" y="161">"Done" text made by code</text>
+  </g>
+
+  <!-- tokens panel -->
+  <rect x="4" y="240" width="488" height="190" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="20" y="264" font-weight="700" font-size="13" fill="#0f172a">Three tokens, all ES256</text>
+  <rect x="20" y="279" width="12" height="12" rx="2" fill="#0369a1"/>
+  <text x="40" y="290" font-weight="600" fill="#0f172a">login token</text>
+  <text x="140" y="290" fill="#475569">aud bank-api, 15 min, carries the session id</text>
+  <rect x="20" y="311" width="12" height="12" rx="2" fill="#c2410c"/>
+  <text x="40" y="322" font-weight="600" fill="#0f172a">server token</text>
+  <text x="140" y="322" fill="#475569">aud one server URL, 60 s, customer id in sub</text>
+  <rect x="20" y="343" width="12" height="12" rx="2" fill="#b91c1c"/>
+  <text x="40" y="354" font-weight="600" fill="#0f172a">confirm token</text>
+  <text x="140" y="354" fill="#475569">same, plus scope confirm, signed only on Confirm</text>
+  <text x="20" y="392" fill="#0f172a">The API signs. Servers hold only the public key.</text>
+  <text x="20" y="410" fill="#0f172a">A server refuses a token made for another server.</text>
+
+  <!-- locks panel -->
+  <rect x="504" y="240" width="492" height="190" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="520" y="264" font-weight="700" font-size="13" fill="#0f172a">Why the model cannot change anything</text>
+  <g fill="#334155">
+    <text x="520" y="290">1  The execute tool is hidden from the model</text>
+    <text x="520" y="312">2  The model's tokens never carry scope confirm</text>
+    <text x="520" y="334">3  An action runs once and expires after 5 minutes</text>
+    <text x="520" y="356">4  Actions are found only via the session's customer</text>
+    <text x="520" y="378">5  The chat login cannot read the exact values</text>
+    <text x="520" y="400">6  The "Done" text is written by code, not the model</text>
+  </g>
+</svg>
