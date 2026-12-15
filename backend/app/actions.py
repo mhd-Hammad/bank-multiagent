@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from .auth import Caller, SignedIn
 from .chat_store import ChatStore
 from .config import settings
+from .langfuse_trace import mark, traced
 
 log = logging.getLogger("bank_agent")
 
@@ -90,8 +91,16 @@ def check_waiting(row: dict) -> None:
         raise HTTPException(409, f"That request is already {row['status']}.")
 
 
+# the confirm click is traced as its own trace and the work is in run_confirm
 @router.post("/{action_id}/confirm")
 def confirm(action_id: str, body: ConfirmBody | None = None, caller: Caller = SignedIn) -> dict:
+    with traced("confirm_action", caller.session_id) as span:
+        result = run_confirm(action_id, body, caller)
+        mark(span, result["status"])
+        return result
+
+
+def run_confirm(action_id: str, body: ConfirmBody | None, caller: Caller) -> dict:
     # a change the assistant prepared is not run while the assistant is switched off and cancel still works
     if settings.chat_is_off():
         raise HTTPException(503, "The assistant is switched off for now. Nothing was changed. Please contact your branch.")
@@ -125,8 +134,16 @@ def confirm(action_id: str, body: ConfirmBody | None = None, caller: Caller = Si
     return {"status": "failed", "message": text}
 
 
+# the cancel click is traced the same way
 @router.post("/{action_id}/cancel")
 def cancel(action_id: str, caller: Caller = SignedIn) -> dict:
+    with traced("cancel_action", caller.session_id) as span:
+        result = run_cancel(action_id, caller)
+        mark(span, result["status"])
+        return result
+
+
+def run_cancel(action_id: str, caller: Caller) -> dict:
     row = load_action(caller, action_id)
     check_waiting(row)
     if not chats.cancel_pending(caller.session_id, row["id"]):
