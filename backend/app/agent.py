@@ -46,6 +46,8 @@ def make_llm(name: str, max_tokens: int | None = None) -> ChatBedrockConverse:
     return ChatBedrockConverse(
         model=settings.model_overrides.get(name, settings.bedrock_model_id),
         region_name=settings.aws_region,
+        # a named profile means boto3 ignores any key that happens to sit in the environment
+        credentials_profile_name=settings.aws_profile or None,
         max_tokens=max_tokens or settings.max_output_tokens,
         # adaptive retries slow down by themselves when bedrock says too many requests
         config=Config(retries={"max_attempts": 8, "mode": "adaptive"}, read_timeout=60, connect_timeout=10),

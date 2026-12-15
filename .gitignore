@@ -1,15 +1,33 @@
 .venv/
 __pycache__/
 *.pyc
-.env
 node_modules/
 dist/
+
+# secrets and keys must never reach github
+# every env file anywhere and only the example files are allowed
+.env
+*.env
+.env.*
+!.env.example
+!**/.env.example
+# any key or certificate file anywhere
+*.pem
+*.key
+*.p12
+*.pfx
+backend/keys/
+# cloud credentials if a copy ever lands in the project
+.aws/
+credentials
+*credentials*.json
+# run time files
+scripts/.mcp_servers.pids
+backend/chat_switched_off.flag
+*.log
+
+# local notes and source material that stay on this machine
+docs/
 images/
 transcript/
 docx_images/
-docs/
-scripts/.mcp_servers.pids
-infra/mcp/*.env
-backend/keys/
-*.pem
-backend/chat_switched_off.flag

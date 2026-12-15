@@ -13,10 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # one object with every setting and its default value
 class Settings(BaseSettings):
-    # aws keys are not read here and boto3 finds them itself
-    aws_region: str = "us-east-1"
-    bedrock_model_id: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
-    max_output_tokens: int = 1024
+
 
     # coordinated is a coordinator that calls the agents as tools
     # routed is one router plus domain agents and single is the step 2 agent with every tool
