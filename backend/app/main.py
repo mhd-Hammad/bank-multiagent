@@ -29,7 +29,8 @@ from .context import run_config
 from .limits import ConversationGuard, trim_history
 from .redaction import LABELS, redact
 from .safe_logging import install as hide_identifiers_in_logs
-from .langfuse_trace import flush as flush_langfuse, tracing_for
+from .guardrails import REFUSAL, screen
+from .langfuse_trace import flush as flush_langfuse, mark, traced, tracing_for
 from .signing import signing_key
 
 logging.basicConfig(level=logging.INFO)
@@ -163,6 +164,18 @@ def chat(req: ChatRequest, caller: Caller = SignedInLimited) -> StreamingRespons
     if settings.chat_is_off():
         raise HTTPException(503, OFF_MESSAGE)
     purge()
+    # identifiers the customer typed are hidden before the model sees them and before anything is saved
+    message, hidden = redact(req.message)
+    if hidden:
+        log.info("hid %s in a typed message", hidden)
+    # the guardrails screen the cleaned message and a blocked one is never saved and never reaches the model
+    # it comes before the conversation is opened so a blocked first message does not use one of the day's conversations
+    screening = screen(message)
+    if screening.blocked:
+        log.warning("blocked a message by %s %s", screening.by, screening.kinds)
+        with traced("guardrail_blocked", caller.session_id) as span:
+            mark(span, f"{screening.by}: {', '.join(screening.kinds)}", "WARNING")
+        raise HTTPException(422, REFUSAL)
     # a prepared change must be confirmed or cancelled or must run out of time before anything else is asked
     # this is checked here and not only in the page because anyone can call the api without the page
     if chats.pending_for_session(caller.session_id):
@@ -174,10 +187,6 @@ def chat(req: ChatRequest, caller: Caller = SignedInLimited) -> StreamingRespons
     # one conversation holds only so many customer messages and the next one needs a new conversation
     if chats.usage(caller.session_id)["messages"] >= settings.chat_max_messages:
         raise HTTPException(429, f"This conversation has reached its limit of {settings.chat_max_messages} messages. Please start a new conversation.")
-    # identifiers the customer typed are hidden before the model sees them and before anything is saved
-    message, hidden = redact(req.message)
-    if hidden:
-        log.info("hid %s in a typed message", hidden)
     # a second message while the first is still being answered would mix up the history
     if not guard.acquire(conversation_id):
         raise HTTPException(409, "Please wait for the last answer to finish.")

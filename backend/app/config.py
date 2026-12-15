@@ -78,6 +78,14 @@ class Settings(BaseSettings):
     auth_db_user: str = "auth_api"
     auth_db_password: SecretStr = SecretStr("")
 
+    # checks on what the customer types before the model sees it
+    # the rules run here and lakera is a hosted service that gets the text after identifiers were hidden
+    guardrail_rules_enabled: bool = True
+    lakera_enabled: bool = True
+    lakera_api_key: SecretStr = SecretStr("")
+    lakera_project_id: str = ""
+    lakera_timeout_seconds: float = 3.0
+
     # tracing in langfuse and it sends names and times and token counts and never the words that were said
     # it stays off when a key is missing
     langfuse_enabled: bool = True
